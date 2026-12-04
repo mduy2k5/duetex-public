@@ -9,6 +9,7 @@ import { unzipSync, zipSync } from 'fflate';
 import * as pdfjs from 'pdfjs-dist';
 import { GitHubProject, configKey, normalizeConfig, parseRepoUrl, projectFromSnapshot } from './github-sync.js';
 import { draftRecord } from './draft-storage.js';
+import { cancelPdfRender, replacePdfDocument } from './pdf-preview.js';
 const BASE = new URL('./', import.meta.url);
 const asset = path => new URL(path, BASE).href;
 pdfjs.GlobalWorkerOptions.workerSrc = asset('pdf.worker.mjs');
@@ -337,9 +338,17 @@ async function compile() {
       const message = result.log?.split('\n').find(line => /^!|^.*(?:Error:|Fatal error)/.test(line)) || `Bộ TeX trả mã lỗi ${result.exitCode}. Mở nhật ký để xem chi tiết.`;
       throw Error(message);
     }
+    const nextDocument = await replacePdfDocument(pdfjs.getDocument, { data: result.pdf.slice(), standardFontDataUrl: asset('pdf-fonts/'), wasmUrl: asset('pdf-wasm/'), isEvalSupported: false, useSystemFonts: false }, pdfDocument, async () => {
+      if (id !== sequence) throw Error('Đã hủy cập nhật PDF.');
+      renderSequence++;
+      pdfDocument = null;
+      $('previous-page').disabled = true; $('next-page').disabled = true;
+      const pending = rendering; rendering = null;
+      await cancelPdfRender(pending);
+    });
+    if (id !== sequence) { await nextDocument.loadingTask.destroy(); return; }
+    pdfDocument = nextDocument;
     pdfBytes = result.pdf.slice();
-    if (pdfDocument) await pdfDocument.destroy();
-    pdfDocument = await pdfjs.getDocument({ data: result.pdf.slice(), standardFontDataUrl: asset('pdf-fonts/'), wasmUrl: asset('pdf-wasm/'), isEvalSupported: false, useSystemFonts: false }).promise;
     compiledRevision = revision; pageNumber = 1;
     $('empty-preview').hidden = true; $('pdf-page').hidden = false; $('download-pdf').disabled = false;
     await renderPage();
@@ -358,22 +367,34 @@ async function compile() {
   } finally { if (id === sequence) { clearTimeout(timeoutId); clearInterval(ticker); setBusy(false); } }
 }
 async function renderPage() {
-  if (!pdfDocument) return;
+  const document = pdfDocument;
+  if (!document) return;
   const id = ++renderSequence;
-  if (rendering) { rendering.cancel(); try { await rendering.promise; } catch {} rendering = null; }
-  const page = await pdfDocument.getPage(pageNumber);
-  if (id !== renderSequence) return;
-  const normal = page.getViewport({ scale: 1 });
-  const scale = $('zoom').value === 'fit' ? Math.min(1.5, Math.max(.25, ($('pdf-scroll').clientWidth - 50) / normal.width)) : Number($('zoom').value);
-  const viewport = page.getViewport({ scale });
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const canvas = $('pdf-canvas'); canvas.width = Math.floor(viewport.width * dpr); canvas.height = Math.floor(viewport.height * dpr);
-  canvas.style.width = `${viewport.width}px`; canvas.style.height = `${viewport.height}px`; canvas.setAttribute('aria-label', `Trang ${pageNumber} trên ${pdfDocument.numPages}`);
-  rendering = page.render({ canvasContext: canvas.getContext('2d'), canvas, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
-  try { await rendering.promise; } catch (error) { if (error.name !== 'RenderingCancelledException') throw error; }
-  if (id !== renderSequence) return;
-  const text = await page.getTextContent(); $('pdf-text').textContent = text.items.map(item => item.str || '').join(' ');
-  $('page-label').textContent = `${pageNumber} / ${pdfDocument.numPages}`; $('previous-page').disabled = pageNumber <= 1; $('next-page').disabled = pageNumber >= pdfDocument.numPages;
+  const requestedPage = pageNumber;
+  const current = () => id === renderSequence && document === pdfDocument;
+  const pending = rendering; rendering = null;
+  try {
+    await cancelPdfRender(pending);
+    if (!current()) return;
+    const page = await document.getPage(requestedPage);
+    if (!current()) return;
+    const normal = page.getViewport({ scale: 1 });
+    const scale = $('zoom').value === 'fit' ? Math.min(1.5, Math.max(.25, ($('pdf-scroll').clientWidth - 50) / normal.width)) : Number($('zoom').value);
+    const viewport = page.getViewport({ scale });
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const canvas = $('pdf-canvas'); canvas.width = Math.floor(viewport.width * dpr); canvas.height = Math.floor(viewport.height * dpr);
+    canvas.style.width = `${viewport.width}px`; canvas.style.height = `${viewport.height}px`; canvas.setAttribute('aria-label', `Trang ${requestedPage} trên ${document.numPages}`);
+    const task = page.render({ canvasContext: canvas.getContext('2d'), canvas, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
+    rendering = task;
+    try { await task.promise; }
+    catch (error) { if (error.name !== 'RenderingCancelledException') throw error; }
+    finally { if (rendering === task) rendering = null; }
+    if (!current()) return;
+    const text = await page.getTextContent();
+    if (!current()) return;
+    $('pdf-text').textContent = text.items.map(item => item.str || '').join(' ');
+    $('page-label').textContent = `${requestedPage} / ${document.numPages}`; $('previous-page').disabled = requestedPage <= 1; $('next-page').disabled = requestedPage >= document.numPages;
+  } catch (error) { if (current()) throw error; }
 }
 
 $('compile').onclick = compile;
@@ -387,7 +408,7 @@ $('download-pdf').onclick = () => pdfBytes && download('document.pdf', pdfBytes,
 $('download-log').onclick = () => download('compile.log', log, 'text/plain;charset=utf-8');
 $('toggle-logs').onclick = () => logsVisible($('logs-panel').hidden); $('close-logs').onclick = () => logsVisible(false);
 $('previous-page').onclick = () => { if (pageNumber > 1) { pageNumber--; renderPage().catch(e => showToast(e.message)); } };
-$('next-page').onclick = () => { if (pageNumber < pdfDocument.numPages) { pageNumber++; renderPage().catch(e => showToast(e.message)); } };
+$('next-page').onclick = () => { if (pdfDocument && pageNumber < pdfDocument.numPages) { pageNumber++; renderPage().catch(e => showToast(e.message)); } };
 $('zoom').onchange = () => renderPage().catch(e => showToast(e.message));
 $('engine').onchange = event => { engine = event.target.value; stale(); };
 $('main-file').onchange = event => { main = event.target.value; stale(); openFile(main); };

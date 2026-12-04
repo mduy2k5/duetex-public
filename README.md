@@ -57,7 +57,7 @@ XeLaTeX/pdfLaTeX/LuaLaTeX, BibTeX, nhiều tệp, font riêng, nhập/xuất ZIP
 
 Gói TeX còn thiếu được lấy từ `texlive2026.texlyre.org`; máy chủ đó nhận tên tệp cần tải và metadata kết nối, không nhận nội dung để biên dịch. GitHub nhận các tệp bạn mở/lưu theo thiết kế. Service Worker không intercept/cache GitHub API hoặc Authorization header. Public hosting cung cấp mã ứng dụng; bất kỳ script chạy cùng origin khi token đang mở đều có thể đọc dữ liệu trong phiên, vì vậy cần giữ quyền ghi repo web cho người tin cậy.
 
-Kiểm tra tự động gồm ngữ cảnh gọi fetch của trình duyệt, tương thích khi thiếu AbortSignal.any/timeout, ngắt phiên, không lộ token trong lỗi, merge khác tệp, xung đột cùng tệp/xóa, race khi cập nhật nhánh, mất xác nhận thành công rồi thử lại, bảo vệ repo public, binary/Unicode, path traversal, scope Service Worker và từ chối chunk sai checksum. Bộ engine đã kiểm chứng riêng với báo cáo 80 trang; xem `BROWSER_DEMO.md` về cách đo và giới hạn browser QA.
+Kiểm tra tự động gồm thay/xem liên tiếp ba PDF bằng PDF.js 6 thật (đọc trang, render canvas, hủy loadingTask), giữ PDF cũ khi bản mới lỗi, ngữ cảnh gọi fetch của trình duyệt, tương thích khi thiếu AbortSignal.any/timeout, ngắt phiên, không lộ token trong lỗi, merge khác tệp, xung đột cùng tệp/xóa, race khi cập nhật nhánh, mất xác nhận thành công rồi thử lại, bảo vệ repo public, binary/Unicode, path traversal, scope Service Worker và từ chối chunk sai checksum. Bộ engine đã kiểm chứng riêng với báo cáo 80 trang; xem `BROWSER_DEMO.md` về cách đo và giới hạn browser QA.
 
 ## Giấy phép
 
