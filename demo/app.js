@@ -484,7 +484,8 @@ const connectionFlow = new GitHubConnection({
 function clearGitLink() {
   reportSync?.stop(); reportSync = null; gitClient?.close(); gitClient = null; pendingRemote = null;
   gitConfig = emptyGitConfig(); historyHead = null; fillGitForm(); $('git-token').value = '';
-  $('project-title').textContent = 'Bản thảo trên máy'; $('github-state').textContent = 'GitHub · Chưa kết nối';
+  $('project-title').textContent = 'Bản thảo trên máy'; $('github-state').textContent = 'Kết nối GitHub';
+  delete $('show-github').dataset.state; $('show-github').title = 'Kết nối GitHub để mở báo cáo và lưu thay đổi';
   $('sync-destination').textContent = 'Chưa kết nối'; $('sync-initial-choice').hidden = true; $('git-history').replaceChildren();
 }
 function sameBytes(a, b) { return !!a && !!b && a.length === b.length && a.every((byte, i) => byte === b[i]); }
@@ -519,7 +520,10 @@ function renderSyncState(state) {
   const labels = { ready: 'Bấm Đồng bộ ngay khi muốn kiểm tra hoặc lưu', dirty: 'Có thay đổi trên máy', syncing: 'Đang đồng bộ…', current: 'Đã ở bản mới nhất', saved: 'Đã lưu phiên bản mới', updated: 'Đã nhận bản mới nhất', choose: 'Cần chọn bản để bắt đầu', conflict: 'Cần đối chiếu xung đột', error: 'Chưa đồng bộ được' };
   const label = labels[state.phase] || state.phase;
   $('sync-status').textContent = label;
-  $('github-state').textContent = `GitHub · ${label}`;
+  const compact = { ready: 'Đã kết nối', dirty: 'Chưa đồng bộ', syncing: 'Đang đồng bộ…', current: 'Đã kết nối', saved: 'Đã lưu', updated: 'Đã kết nối', choose: 'Chọn bản', conflict: 'Xung đột', error: 'Có lỗi' };
+  $('github-state').textContent = `GitHub · ${compact[state.phase] || label}`;
+  $('show-github').dataset.state = state.phase;
+  $('show-github').title = `${gitConfig.owner}/${gitConfig.repo} · ${label}. Bấm để mở kết nối GitHub.`;
   $('sync-last-check').textContent = timeLabel(state.lastChecked);
   if (state.lastSaved) $('sync-last-save').textContent = timeLabel(state.lastSaved);
   $('sync-last-version').textContent = state.head?.slice(0, 7) || '—';

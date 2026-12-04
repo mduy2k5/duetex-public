@@ -13,7 +13,7 @@
   <header class="topbar">
     <a class="brand" href="./" aria-label="DueTeX trang chính"><span class="brand-mark">D<span>τ</span></span><span>DueTeX<span class="brand-sub">BROWSER LAB</span></span></a>
     <div class="project-heading"><span class="project-label">KHÔNG GIAN LÀM VIỆC</span><strong id="project-title">Một ý tưởng bắt đầu ở đây</strong></div>
-    <div class="header-actions"><span class="privacy-pill"><span class="shield">◇</span> Biên dịch trên máy bạn</span><button class="button quiet" id="export-project">Xuất ZIP</button><button class="button quiet" id="git-save" disabled>Đồng bộ ngay</button><button class="button primary" id="compile"><span class="play-symbol">▶</span><span id="compile-label">Biên dịch</span><kbd>Ctrl ↵</kbd></button><button class="button danger" id="cancel" hidden>Hủy</button></div>
+    <div class="header-actions"><span class="privacy-pill"><span class="shield">◇</span> Biên dịch trên máy bạn</span><button class="button github-connect" id="show-github" aria-haspopup="dialog" aria-controls="git-dialog" title="Kết nối GitHub để mở báo cáo và lưu thay đổi"><svg width="18" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="5" cy="4" r="2"/><circle cx="15" cy="5" r="2"/><circle cx="5" cy="16" r="2"/><path d="M5 6v8m10-7v2a4 4 0 0 1-4 4H5"/></svg><strong id="github-state">Kết nối GitHub</strong></button><button class="button quiet" id="git-save" disabled>Đồng bộ ngay</button><button class="button quiet" id="export-project">Xuất ZIP</button><button class="button primary" id="compile"><span class="play-symbol">▶</span><span id="compile-label">Biên dịch</span><kbd>Ctrl ↵</kbd></button><button class="button danger" id="cancel" hidden>Hủy</button></div>
   </header>
   <main class="workspace">
     <aside class="file-sidebar" aria-label="Tệp dự án">
@@ -23,7 +23,7 @@
       <input id="font-input" type="file" multiple hidden accept=".ttf,.otf,.ttc" />
       <label class="main-file-label">Tệp chính<select id="main-file" aria-label="Tệp LaTeX chính"></select></label>
       <nav id="file-tree" class="file-tree" aria-label="Danh sách tệp"></nav>
-      <div class="sidebar-bottom"><div class="local-note"><span class="local-icon">▣</span><div><strong id="save-status">Đang mở bản thảo…</strong><span id="storage-label">Lưu trên trình duyệt này</span></div></div><button class="text-button" id="show-github"><strong id="github-state">GitHub · Chưa kết nối</strong></button><br /><button class="text-button" id="show-about">Về bản demo này</button></div>
+      <div class="sidebar-bottom"><div class="local-note"><span class="local-icon">▣</span><div><strong id="save-status">Đang mở bản thảo…</strong><span id="storage-label">Lưu trên trình duyệt này</span></div></div><button class="text-button" id="show-about">Về bản demo này</button></div>
     </aside>
     <section class="writing-pane" aria-label="Soạn thảo LaTeX">
       <div class="pane-toolbar"><div class="file-tab"><span class="tex-icon">T<span>e</span>X</span><strong id="active-name">main.tex</strong><span id="dirty-dot" class="modified-dot" hidden></span></div><div class="toolbar-right"><button class="icon-button" id="download-file" title="Tải tệp hiện tại" aria-label="Tải tệp hiện tại">↓</button><button class="icon-button" id="delete-file" title="Xóa tệp hiện tại" aria-label="Xóa tệp hiện tại">×</button></div></div>

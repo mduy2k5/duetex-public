@@ -8,7 +8,7 @@ Viết LaTeX, biên dịch PDF bằng BusyTeX WebAssembly trong trình duyệt v
 
 ## Mở và lưu báo cáo
 
-1. Mở web, chọn **GitHub · Chưa kết nối** ở cuối cột tệp.
+1. Mở web, chọn **Kết nối GitHub** trên thanh trên cùng, cạnh **Đồng bộ ngay**. Nút hiện trạng thái kết nối/đồng bộ; bấm lại để mở phần quản lý GitHub.
 2. Nhập **URL repo private**, ví dụ `https://github.com/mduy2k5/duetex-private`, cùng access token. Chọn **Kết nối và mở bản mới nhất** để tự tìm báo cáo trên nhánh `main`. **Tùy chọn nâng cao** cho phép đổi nhánh/thư mục nhưng không bắt buộc. Nếu có một `.duetex.json` hoặc một `main.tex`, ứng dụng nhận diện thư mục đó; repo chưa có báo cáo dùng thư mục gốc. Nếu có nhiều báo cáo độc lập, chọn từ danh sách rồi bấm **Dùng báo cáo này**. Trong lúc chờ chọn, ứng dụng không giữ khóa xử lý; khi tải, hiện số tệp/tiến độ và luôn mở khóa khi xong hoặc lỗi. Hủy/đóng bước chọn sẽ quên token của kết nối đang chờ. Repo vẫn cần có nhánh/commit trước khi kết nối.
 3. Trình duyệt mới còn nguyên tài liệu mẫu sẽ mở luôn bản GitHub mới nhất, đóng hộp kết nối và hiện mã commit đã mở. Trình duyệt có checkpoint hợp lệ và không có sửa đổi local cũng mở bản mới ngay. Nếu có nội dung chưa lưu hoặc bản local khác không rõ mốc, ứng dụng giữ nguyên và hiện **Mở bản mới nhất trên GitHub** / **Giữ bản đang soạn**. Lưu bản máy lên GitHub nằm trong mục đối chiếu riêng; kết nối không tự ghi lên GitHub. Có một bản dự phòng local trước khi thay nội dung. Trước khi đổi trình duyệt, bấm **Đồng bộ ngay** ở trình duyệt cũ để gửi sửa đổi lên GitHub.
 4. Nhập font từ máy nếu báo cáo dùng font riêng. Giữ `main.tex` là tệp chính, chọn XeLaTeX.
