@@ -2,7 +2,7 @@
 
 Viết LaTeX, biên dịch PDF bằng BusyTeX WebAssembly trong trình duyệt và lưu tài liệu trong repo GitHub private. Web được host công khai bằng GitHub Pages; dữ liệu báo cáo được tải bằng token của từng người.
 
-- Web: https://mduy2k5.github.io/duetex-public/
+- Web: https://mduy2k5.github.io/duetex-public/latest.html
 - Mã web: https://github.com/mduy2k5/duetex-public
 - Repo báo cáo mặc định: `mduy2k5/duetex-private`, nhánh `main`, thư mục `reports/latex_20261203/`.
 
@@ -32,6 +32,8 @@ Tạo **fine-grained PAT** với resource owner phù hợp, chỉ chọn repo b�
 - Đây là đồng bộ theo commit, chưa phải cộng tác từng phím/con trỏ như Overleaf. Với báo cáo một `main.tex` lớn, hai người sửa lệch giờ hoặc chia chương thành các tệp sẽ thuận tiện hơn.
 
 Font mặc định chỉ giữ trên máy; người dùng mỗi máy nhập font một lần. Có tùy chọn **Đồng bộ font** khi kết nối, dành cho font bạn được quyền lưu/chia sẻ trong repo private. Không đóng gói font Windows vào repo public hay artifact Pages.
+
+Nếu một tab cũ tiếp tục báo lỗi đã sửa, mở `latest.html`: đây là đường vào không thuộc danh sách cache của Service Worker cũ. JavaScript, CSS và worker có tên theo phiên bản nên không bị thay bằng bundle cũ trong cache. Phiên bản hiện ở góc dưới; các bản sau có thông báo **Mở bản mới** và lưu bản thảo local trước khi chuyển. Việc cập nhật chỉ loại cache giao diện cũ, giữ IndexedDB và cache bộ TeX. Không cần xóa dữ liệu trang để nhận bản mới.
 
 ## Chạy local và build
 
