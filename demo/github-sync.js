@@ -5,6 +5,17 @@ const EXTENSIONS = /\.(tex|bib|bbl|bst|sty|cls|def|ltx|txt|md|csv|ris|svg|png|jp
 const FONT = /\.(ttf|otf|ttc)$/i;
 const utf8 = new TextEncoder();
 
+export function parseRepoUrl(value) {
+  let url;
+  try { url = new URL(value.trim()); } catch { throw Error('Nhập URL repo dạng https://github.com/owner/repo.'); }
+  if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port || url.username || url.password || url.search || url.hash) throw Error('Dùng URL HTTPS của repo trên github.com, không kèm token, query hoặc fragment.');
+  let parts;
+  try { parts = url.pathname.replace(/\/$/, '').split('/').slice(1).map(decodeURIComponent); } catch { throw Error('URL repo không hợp lệ.'); }
+  if (parts.length !== 2) throw Error('Nhập URL repo; chọn nhánh và thư mục trong các ô bên dưới.');
+  const config = normalizeConfig({ owner: parts[0], repo: parts[1].replace(/\.git$/, '') });
+  return { owner: config.owner, repo: config.repo };
+}
+
 export function safeRepoPath(path, allowEmpty = false) {
   if (allowEmpty && path === '') return '';
   if (typeof path !== 'string' || path.length > 240 || path.startsWith('/') || path.includes('\\') || /[\x00-\x1f:\x7f]/.test(path) || path.split('/').some(p => !p || p === '.' || p === '..' || /^\.git(?:hub)?$/i.test(p))) throw Error('Đường dẫn thư mục hoặc tệp không hợp lệ.');

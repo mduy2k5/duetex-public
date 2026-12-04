@@ -24,7 +24,8 @@ test('GitHub Pages subpath: cold/offline streams, integrity, isolated caches and
   };
   async function fetch(value) {
     if (offline) throw Error('offline'); reads++;
-    const path = new URL(value, origin).pathname; assert.ok(path.startsWith(base), `Unexpected unscoped request ${path}`);
+    if (value instanceof Request) assert.equal(value.cache, 'reload');
+    const path = new URL(typeof value === 'string' ? value : value.url, origin).pathname; assert.ok(path.startsWith(base), `Unexpected unscoped request ${path}`);
     if (path.endsWith('manifest.json')) return Response.json(manifest);
     if (path.endsWith('.part')) { const data = bytes.slice(); if (corrupt) data[0] ^= 1; return new Response(data); }
     return new Response('fixture');
@@ -32,7 +33,7 @@ test('GitHub Pages subpath: cold/offline streams, integrity, isolated caches and
   function worker() {
     const events = {};
     const self = { location: { origin, href: origin + base + 'sw.js' }, addEventListener(type, fn) { events[type] = fn; }, async skipWaiting() {}, clients: { async claim() {}, async matchAll() { return []; } } };
-    vm.runInNewContext(swSource, { self, caches, fetch, URL, Uint8Array, Response, ReadableStream, crypto: webcrypto });
+    vm.runInNewContext(swSource, { self, caches, fetch, URL, Uint8Array, Request, Response, ReadableStream, crypto: webcrypto });
     return events;
   }
   async function request(events, path) { let result; events.fetch({ request: new Request(origin + path), respondWith(response) { result = response; } }); return result; }
@@ -65,6 +66,7 @@ test('all fixed DOM ids exist; app and worker use relative/base-aware asset path
   assert.doesNotMatch(app, /(?:new Worker|register)\('\//);
   assert.doesNotMatch(worker, /'\/engine\//);
   assert.match(app, /new URL\('\.\/', import\.meta\.url\)/);
-  assert.match(app, /gitConfig, gitBase, savedAt/);
+  assert.match(app, /draftRecord\(\{ files, active, main, engine \}\)/);
+  assert.doesNotMatch(app, /saved\.gitConfig|saved\.gitBase/);
   assert.doesNotMatch(app, /localStorage\.setItem|sessionStorage\.setItem/);
 });

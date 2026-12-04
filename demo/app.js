@@ -7,7 +7,8 @@ import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { unzipSync, zipSync } from 'fflate';
 import * as pdfjs from 'pdfjs-dist';
-import { GitHubProject, configKey, normalizeConfig, projectFromSnapshot } from './github-sync.js';
+import { GitHubProject, configKey, normalizeConfig, parseRepoUrl, projectFromSnapshot } from './github-sync.js';
+import { draftRecord } from './draft-storage.js';
 const BASE = new URL('./', import.meta.url);
 const asset = path => new URL(path, BASE).href;
 pdfjs.GlobalWorkerOptions.workerSrc = asset('pdf.worker.mjs');
@@ -108,7 +109,8 @@ const editability = new Compartment();
 let gitClient = null;
 let gitBase = null;
 let gitBusy = false;
-let gitConfig = { owner: 'mduy2k5', repo: 'duetex-private', branch: 'main', folder: 'reports/latex_20261203', includeFonts: false };
+const emptyGitConfig = () => ({ owner: '', repo: '', branch: 'main', folder: 'reports/latex_20261203', includeFonts: false });
+let gitConfig = emptyGitConfig();
 
 function showToast(message) { clearTimeout(toastTimer); $('toast').textContent = message; $('toast').hidden = false; toastTimer = setTimeout(() => $('toast').hidden = true, 6000); }
 function status(message, type = 'idle') { $('engine-status').textContent = message; $('status-dot').className = `status-dot ${type}`; }
@@ -206,7 +208,7 @@ async function dbRead() {
 async function save() {
   if (!database) return;
   try {
-    const data = { files: [...files].map(([path, bytes]) => [path, bytes]), active, main, engine, gitConfig, gitBase, savedAt: Date.now() };
+    const data = draftRecord({ files, active, main, engine });
     await new Promise((resolve, reject) => { const tx = database.transaction('projects', 'readwrite'); tx.objectStore('projects').put(data, 'draft'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
     $('save-status').textContent = 'Đã lưu trên máy';
   } catch { $('save-status').textContent = 'Chưa lưu được · hãy xuất ZIP'; showToast('Không lưu được bản thảo trên trình duyệt. Hãy xuất ZIP để giữ dữ liệu.'); }
@@ -403,7 +405,7 @@ navigator.serviceWorker?.addEventListener('message', ({ data }) => { if (data.ty
 window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); compile(); } });
 window.addEventListener('resize', () => { if (pdfDocument) renderPage().catch(() => {}); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushEditor(); save(); } });
-window.addEventListener('beforeunload', () => worker?.terminate());
+window.addEventListener('beforeunload', () => { worker?.terminate(); gitClient?.close(); });
 
 function setGitBusy(value) {
   gitBusy = value; setBusy(busy);
@@ -414,7 +416,8 @@ function setGitBusy(value) {
 function showGitError(message) { $('git-message').textContent = message; $('git-message').className = 'git-message error'; showToast(message); }
 function gitNotice(message) { $('git-message').textContent = message; $('git-message').className = 'git-message'; }
 function fillGitForm() {
-  for (const key of ['owner', 'repo', 'branch', 'folder']) $(`git-${key}`).value = gitConfig[key];
+  $('git-url').value = gitConfig.owner ? `https://github.com/${gitConfig.owner}/${gitConfig.repo}` : '';
+  for (const key of ['branch', 'folder']) $(`git-${key}`).value = gitConfig[key];
   $('git-fonts').checked = gitConfig.includeFonts;
 }
 async function acceptGitSnapshot(snapshot) {
@@ -433,7 +436,7 @@ $('git-form').onsubmit = async event => {
   event.preventDefault(); if (gitBusy || busy) return;
   let candidate;
   try {
-    const config = normalizeConfig({ owner: $('git-owner').value, repo: $('git-repo').value, branch: $('git-branch').value, folder: $('git-folder').value, includeFonts: $('git-fonts').checked });
+    const config = normalizeConfig({ ...parseRepoUrl($('git-url').value), branch: $('git-branch').value, folder: $('git-folder').value, includeFonts: $('git-fonts').checked });
     candidate = new GitHubProject(config, $('git-token').value);
     $('git-token').value = ''; setGitBusy(true); gitNotice('Đang kiểm tra quyền truy cập repo private…');
     await candidate.assertPrivate();
@@ -444,7 +447,7 @@ $('git-form').onsubmit = async event => {
   } catch (error) { candidate?.close(); showGitError(error.message); }
   finally { $('git-token').value = ''; setGitBusy(false); }
 };
-$('git-disconnect').onclick = () => { gitClient?.close(); gitClient = null; $('git-token').value = ''; $('github-state').textContent = 'GitHub · Chưa kết nối'; gitNotice('Đã quên token của phiên. Bản thảo vẫn lưu trên máy.'); setBusy(busy); };
+$('git-disconnect').onclick = () => { gitClient?.close(); gitClient = null; gitBase = null; gitConfig = emptyGitConfig(); fillGitForm(); $('git-token').value = ''; $('project-title').textContent = 'Bản thảo trên máy'; $('github-state').textContent = 'GitHub · Chưa kết nối'; gitNotice('Đã quên URL và token của phiên. Bản thảo vẫn lưu trên máy.'); setBusy(busy); };
 $('git-pull').onclick = async () => {
   if (gitBusy || busy || !gitClient) return;
   flushEditor();
@@ -474,7 +477,9 @@ $('git-save').onclick = async () => {
 async function start() {
   try { database = await openDatabase(); const saved = await dbRead(); if (saved?.files?.length) { const restored = new Map(saved.files.map(([path, bytes]) => [safePath(path), new Uint8Array(bytes)])); if (restored.size > 300 || totalSize(restored) > MAX_TOTAL) throw Error('Bản thảo đã lưu vượt giới hạn.'); files = restored; main = saved.main && files.has(saved.main) ? saved.main : [...files.keys()].find(p => /\.tex$/i.test(p)); active = saved.active && files.has(saved.active) ? saved.active : main; engine = ['xelatex', 'pdflatex', 'lualatex'].includes(saved.engine) ? saved.engine : 'xelatex'; $('engine').value = engine; } } catch (error) { showToast(`Chưa khôi phục được lưu trữ: ${error.message}`); }
   await openFile(active); $('save-status').textContent = 'Đã lưu trên máy';
-  try { const saved = await dbRead(); if (saved?.gitConfig) gitConfig = normalizeConfig(saved.gitConfig); if (saved?.gitBase?.configKey === configKey(gitConfig) && saved.gitBase.index && typeof saved.gitBase.head === 'string') gitBase = saved.gitBase; } catch { gitBase = null; }
+  // Rewrite legacy drafts through the allowlist, dropping any connection
+  // config/base saved by older versions without removing document contents.
+  await save();
   fillGitForm(); setBusy(false);
   ensureServiceWorker().catch(error => { status('Chưa sẵn sàng biên dịch', 'error'); showToast(error.message); });
 }

@@ -12,7 +12,7 @@ const manifest = () => manifestPromise ||= caches.open(APP_CACHE).then(async cac
   if (!response.ok) throw Error('Không tải được manifest bộ TeX.');
   return response.json();
 }).catch(error => { manifestPromise = null; throw error; });
-self.addEventListener('install', event => { event.waitUntil(caches.open(APP_CACHE).then(cache => cache.addAll(APP_ASSETS)).then(() => self.skipWaiting())); });
+self.addEventListener('install', event => { event.waitUntil(caches.open(APP_CACHE).then(cache => cache.addAll(APP_ASSETS.map(url => new Request(new URL(url, SCOPE), { cache: 'reload' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', event => { event.waitUntil(Promise.all([self.clients.claim(), caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith(`${NS}app-`) && k !== APP_CACHE).map(k => caches.delete(k))))])); });
 async function notify(data) { for (const client of await self.clients.matchAll({ type: 'window' })) client.postMessage(data); }
 async function chunkResponse(file, name) {

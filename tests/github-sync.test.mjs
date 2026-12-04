@@ -1,11 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { GitHubProject, ConflictError, blobSha, toBase64, fromBase64, configKey, mergeIndices, normalizeConfig, projectFromSnapshot } from '../demo/github-sync.js';
+import { GitHubProject, ConflictError, blobSha, toBase64, fromBase64, configKey, mergeIndices, normalizeConfig, parseRepoUrl, projectFromSnapshot } from '../demo/github-sync.js';
+import { draftRecord } from '../demo/draft-storage.js';
 const enc = value => new TextEncoder().encode(value);
 const config = { owner: 'writer', repo: 'private', branch: 'main', folder: 'reports/thesis', includeFonts: false };
 const rootPath = path => `${config.folder}/${path}`;
 const digest = value => createHash('sha1').update(JSON.stringify(value)).digest('hex');
+
+test('repo URL accepts HTTPS repository links and refuses credentials or other hosts', () => {
+  assert.deepEqual(parseRepoUrl(' https://github.com/writer/private.git/ '), { owner: 'writer', repo: 'private' });
+  for (const value of ['https://evil.example/writer/private', 'https://github.com.evil.example/writer/private', 'http://github.com/writer/private', 'https://secret@github.com/writer/private', 'https://github.com/writer/private?token=secret', 'https://github.com/writer/private#secret', 'https://github.com/writer/private/tree/main', 'https://github.com/writer%2Fother/private']) assert.throws(() => parseRepoUrl(value));
+});
+test('legacy draft migration preserves content and drops URL, token and connection metadata', () => {
+  const legacy = { files: new Map([['main.tex', enc('Tiếng Việt')]]), active: 'main.tex', main: 'main.tex', engine: 'xelatex', gitConfig: config, gitBase: { configKey: configKey(config), head: 'legacy-head' }, url: 'https://github.com/writer/private', token: 'fake-secret-token' };
+  const record = draftRecord(legacy);
+  assert.deepEqual(record.files, [...legacy.files]);
+  assert.equal(record.main, 'main.tex');
+  assert.deepEqual(Object.keys(record).sort(), ['active', 'engine', 'files', 'main', 'savedAt']);
+  const serialized = JSON.stringify(record);
+  for (const marker of ['github.com', 'fake-secret-token', 'gitConfig', 'gitBase', 'legacy-head']) assert.equal(serialized.includes(marker), false);
+});
 
 // Independent in-memory Git object store: trees and commits are immutable;
 // publishing a sibling commit is rejected exactly like a non-fast-forward push.
