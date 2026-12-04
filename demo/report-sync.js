@@ -12,15 +12,20 @@ export function initialLocalFiles(local, remote) {
 // Reconnect never assumes that an existing remote folder is the base for an
 // unrelated local draft. A persisted hash checkpoint must match an immutable
 // commit in this newly entered repo/folder before it is adopted.
-export async function prepareSyncSession(client, local, checkpoint) {
+export async function prepareSyncSession(client, local, checkpoint, { starter } = {}) {
   const remote = await client.read();
   const resumed = await client.restoreCheckpoint(checkpoint, remote);
-  if (resumed && Object.keys(remote.index).length) return { mode: 'resumed', base: resumed, remote, changes: [] };
   const candidate = await client.localSnapshot(local.files, local.metadata);
   const withoutMetadata = index => Object.fromEntries(Object.entries(index).filter(([path]) => path !== '.duetex.json'));
   const identical = equalIndices(candidate.index, remote.index) || (!remote.index['.duetex.json'] && equalIndices(withoutMetadata(candidate.index), remote.index));
-  if (identical && Object.keys(remote.index).length) return { mode: 'matched', base: remote, remote, changes: [] };
-  return { mode: Object.keys(remote.index).length ? 'choose' : 'empty', base: null, remote, changes: describeChanges(candidate.index, remote.index) };
+  // A fresh browser's untouched example is disposable. Compare actual bytes
+  // and metadata, rather than relying on a flag that can miss imported edits.
+  const pristine = starter && equalIndices(candidate.index, (await client.localSnapshot(starter.files, starter.metadata)).index);
+  const base = resumed && Object.keys(remote.index).length ? resumed : identical && Object.keys(remote.index).length ? remote : null;
+  const mode = base ? (base === resumed ? 'resumed' : 'matched') : Object.keys(remote.index).length ? 'choose' : 'empty';
+  const localChanged = mode === 'resumed' ? !equalIndices(candidate.index, base.index) : !identical && !pristine;
+  const hasRemoteReport = [...remote.files.keys()].some(path => /\.tex$/i.test(path));
+  return { mode, base, remote, changes: describeChanges(candidate.index, remote.index), localChanged: !!localChanged, hasRemoteReport, canOpenLatest: hasRemoteReport && !localChanged };
 }
 
 export class ReportSync {
@@ -30,10 +35,10 @@ export class ReportSync {
     this.lastChecked = 0; this.lastSaved = 0;
   }
   emit(phase, extra = {}) { if (this.active) this.onState({ phase, head: this.base?.head || null, lastChecked: this.lastChecked, lastSaved: this.lastSaved, ...extra }); }
-  setBase(snapshot) {
+  setBase(snapshot, { opened = false } = {}) {
     this.base = { head: snapshot.head, index: { ...snapshot.index }, configKey: configKey(this.client.config) };
-    this.paused = false; this.lastChecked = 0;
-    this.emit('ready');
+    this.paused = false; this.lastChecked = opened ? this.now() : 0;
+    this.emit(opened ? 'updated' : 'ready');
   }
   resetBase() { this.base = null; this.paused = false; this.emit('choose'); }
   pauseForReview() { this.paused = true; this.emit('choose'); }

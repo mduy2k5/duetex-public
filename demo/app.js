@@ -280,7 +280,7 @@ function setBusy(value) {
   $('git-sync-now').disabled = value || gitBusy || !gitClient;
   $('git-connect').disabled = value || gitBusy;
   $('git-disconnect').disabled = value || gitBusy || !gitClient;
-  for (const id of ['git-initialize', 'git-review', 'git-refresh-history']) $(id).disabled = value || gitBusy || !gitClient;
+  for (const id of ['git-initialize', 'git-review', 'git-refresh-history', 'git-open-latest', 'git-keep-local']) $(id).disabled = value || gitBusy || !gitClient;
   $('git-restore-backup').disabled = value || gitBusy;
 }
 function logsVisible(value) { $('logs-panel').hidden = !value; $('toggle-logs').setAttribute('aria-expanded', String(value)); }
@@ -516,7 +516,10 @@ function showInitialChoice(prepared) {
   pendingRemote = prepared.remote;
   pendingKeepRemoteOnly = prepared.preserveRemoteOnly !== false;
   $('sync-initial-choice').hidden = false;
-  $('sync-initial-description').textContent = prepared.mode === 'empty' ? 'Thư mục đích chưa có báo cáo. Bạn có thể tạo phiên bản đầu từ bản đang soạn.' : !pendingKeepRemoteOnly ? 'Đối chiếu các khác biệt dưới đây rồi chọn bản sẽ dùng. Lưu bản trên máy sẽ áp dụng cả các thay đổi và xóa tệp đã liệt kê, tạo một commit mới.' : 'Bản trên máy khác bản GitHub và chưa có mốc đối chiếu hợp lệ. Chọn mở bản mới nhất hoặc chủ động lưu bản trên máy thành phiên bản mới. Tệp chỉ có trên GitHub sẽ được giữ trong lần lưu khởi tạo.';
+  $('sync-choice-title').textContent = prepared.mode === 'empty' ? 'Tạo báo cáo đầu tiên' : 'Mở bản mới nhất từ GitHub';
+  $('git-open-latest').hidden = prepared.hasRemoteReport === false || prepared.mode === 'empty';
+  $('sync-local-options').open = prepared.mode === 'empty';
+  $('sync-initial-description').textContent = prepared.mode === 'empty' ? 'Thư mục đích chưa có báo cáo. Bạn có thể tạo phiên bản đầu từ bản đang soạn.' : prepared.mode === 'local-changes' ? 'Trình duyệt này có sửa đổi chưa lưu lên GitHub. Bạn có thể giữ bản đang soạn, hoặc mở bản GitHub mới nhất sau khi giữ bản dự phòng trên máy.' : !pendingKeepRemoteOnly ? 'Đối chiếu các khác biệt dưới đây rồi chọn bản sẽ dùng. Lưu bản trên máy sẽ áp dụng cả các thay đổi và xóa tệp đã liệt kê, tạo một commit mới.' : 'Bản trên trình duyệt này khác bản GitHub. Chọn Mở bản mới nhất trên GitHub để tiếp tục làm việc với bản đã lưu từ trình duyệt khác. Bản trên máy được dự phòng trước khi thay.';
   $('sync-remote-head').textContent = `Bản GitHub đang đối chiếu: ${prepared.remote.head.slice(0, 7)}`;
   $('sync-changes').replaceChildren();
   const kind = { add: 'Thêm', edit: 'Đổi', delete: 'Bỏ' };
@@ -524,13 +527,25 @@ function showInitialChoice(prepared) {
   if (prepared.changes.length > 12) { const li = document.createElement('li'); li.textContent = `… và ${prepared.changes.length - 12} tệp khác.`; $('sync-changes').append(li); }
   gitNotice('Chọn bản để bắt đầu đồng bộ. Các lần sau sẽ tiếp tục từ mốc đã xác minh.');
 }
-async function prepareLinkedDraft() {
-  const prepared = await prepareSyncSession(gitClient, readLocalProject(), syncCheckpoint);
+function sessionOptions() { return { starter: { files: newProject(), metadata: { main: 'main.tex', engine: 'xelatex' } } }; }
+async function openGitSnapshot(snapshot) {
+  projectFromSnapshot(snapshot); // Validate before backing up or replacing local data.
+  await backupLocalDraft();
+  await acceptGitSnapshot(snapshot); reportSync.setBase(snapshot, { opened: true }); await storeCheckpoint(snapshot);
+  pendingRemote = null; $('sync-initial-choice').hidden = true;
+  gitNotice(`Đã mở bản GitHub mới nhất · ${snapshot.head.slice(0, 7)}. Bấm Đồng bộ ngay để lưu các sửa đổi tiếp theo.`);
+  await refreshHistory().catch(error => { $('git-history').textContent = error.message; });
+  $('git-dialog').close(); showToast(`Đã mở bản mới nhất từ GitHub · ${snapshot.head.slice(0, 7)}.`);
+}
+async function prepareLinkedDraft({ openLatest = false } = {}) {
+  const prepared = await prepareSyncSession(gitClient, readLocalProject(), syncCheckpoint, sessionOptions());
   $('sync-destination').textContent = `${gitConfig.owner}/${gitConfig.repo} · ${gitConfig.branch} · ${gitConfig.folder || 'Thư mục gốc'}`;
+  if (openLatest && prepared.canOpenLatest) { await openGitSnapshot(prepared.remote); return prepared; }
   if (prepared.base) {
     pendingRemote = null; $('sync-initial-choice').hidden = true;
     reportSync.setBase(prepared.base); await storeCheckpoint(prepared.base);
-    gitNotice(prepared.mode === 'resumed' ? 'Đã khôi phục mốc đồng bộ. Bấm Đồng bộ ngay để kiểm tra bản mới và lưu thay đổi.' : 'Bản trên máy khớp GitHub. Bấm Đồng bộ ngay khi cần.');
+    if (openLatest && prepared.localChanged && prepared.hasRemoteReport) showInitialChoice({ ...prepared, mode: 'local-changes', preserveRemoteOnly: false });
+    else gitNotice(prepared.mode === 'resumed' ? 'Đã khôi phục mốc đồng bộ. Bấm Đồng bộ ngay để kiểm tra bản mới và lưu thay đổi.' : 'Bản trên máy khớp GitHub. Bấm Đồng bộ ngay khi cần.');
   } else showInitialChoice(prepared);
   await refreshHistory().catch(error => { $('git-history').textContent = error.message; });
   return prepared;
@@ -568,24 +583,23 @@ $('git-form').onsubmit = async event => {
     reportSync?.stop(); gitClient?.close(); gitClient = candidate; gitConfig = { ...candidate.config }; historyHead = null;
     fillGitForm();
     reportSync = createReportSync(candidate);
-    await prepareLinkedDraft();
+    await prepareLinkedDraft({ openLatest: true });
   } catch (error) { if (candidate !== gitClient) candidate?.close(); showGitError(error.message); }
   finally { $('git-token').value = ''; setGitBusy(false); }
 };
 $('git-disconnect').onclick = () => { reportSync?.stop(); reportSync = null; gitClient?.close(); gitClient = null; pendingRemote = null; gitConfig = emptyGitConfig(); historyHead = null; fillGitForm(); $('git-token').value = ''; $('project-title').textContent = 'Bản thảo trên máy'; $('github-state').textContent = 'GitHub · Chưa kết nối'; $('sync-destination').textContent = 'Chưa kết nối'; $('sync-initial-choice').hidden = true; $('git-history').replaceChildren(); gitNotice('Đã quên URL và token. Mốc hash vẫn được giữ để đối chiếu khi bạn kết nối lại.'); setBusy(busy); };
 $('git-pull').onclick = async () => {
   if (gitBusy || busy || !gitClient) return;
-  flushEditor();
-  if (!confirm('Mở bản GitHub mới nhất sẽ thay bản đang soạn. Ứng dụng sẽ giữ một bản dự phòng trên máy để bạn khôi phục. Tiếp tục?')) return;
   try {
-    setGitBusy(true); gitNotice('Đang tải bản mới nhất…'); await backupLocalDraft();
-    const snapshot = await gitClient.read(); projectFromSnapshot(snapshot);
-    await acceptGitSnapshot(snapshot); reportSync.setBase(snapshot); await storeCheckpoint(snapshot);
-    pendingRemote = null; $('sync-initial-choice').hidden = true;
-    gitNotice('Đã mở bản mới nhất. Bấm Đồng bộ ngay khi muốn kiểm tra hoặc lưu thay đổi.'); await refreshHistory(); $('git-dialog').close();
+    setGitBusy(true); gitNotice('Đang tải bản mới nhất…');
+    const prepared = await prepareSyncSession(gitClient, readLocalProject(), syncCheckpoint, sessionOptions());
+    if (prepared.localChanged && !confirm('Trình duyệt này có nội dung chưa lưu lên GitHub. Mở bản mới nhất sẽ thay bản đang soạn; một bản dự phòng được giữ trên máy. Tiếp tục?')) { gitNotice('Đã giữ nguyên bản đang soạn.'); return; }
+    await openGitSnapshot(prepared.remote);
   } catch (error) { showGitError(error.message); }
   finally { setGitBusy(false); }
 };
+$('git-open-latest').onclick = $('git-pull').onclick;
+$('git-keep-local').onclick = () => { $('git-dialog').close(); showToast('Đã giữ bản đang soạn trên trình duyệt. Chưa ghi thay đổi lên GitHub.'); };
 $('git-save').onclick = async () => {
   if (gitBusy || busy || !gitClient) return;
   try {

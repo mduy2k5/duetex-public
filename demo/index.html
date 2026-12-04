@@ -51,26 +51,27 @@
   <dialog id="git-dialog"><div class="about-body">
     <span class="eyebrow">BÁO CÁO RIÊNG TƯ</span><h2>Kết nối GitHub</h2>
     <p>Nhập URL repo private và access token có quyền <strong>Contents: Read and write</strong>. URL và token chỉ giữ trong phiên, quên khi tải lại hoặc ngắt kết nối. Token chỉ gửi trực tiếp đến GitHub.</p>
+    <p class="muted">Trước khi đổi trình duyệt, bấm Đồng bộ ngay ở trình duyệt cũ. Trình duyệt mới sẽ mở bản đã lưu trên GitHub.</p>
     <form id="git-form" autocomplete="off">
       <label>URL repo private<input id="git-url" type="url" required autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" /></label>
       <details><summary>Tùy chọn nâng cao</summary><div class="git-fields"><label>Nhánh<input id="git-branch" spellcheck="false" placeholder="main" /></label><label>Thư mục (không bắt buộc)<input id="git-folder" spellcheck="false" placeholder="Để trống để tự tìm báo cáo" /></label></div><p class="muted">Tự tìm báo cáo trong repo; nếu chưa có, dùng thư mục gốc. Nếu có nhiều báo cáo, bạn sẽ chọn từ danh sách.</p></details>
       <label>GitHub token<input id="git-token" type="password" autocomplete="off" spellcheck="false" placeholder="Nhập token cho phiên làm việc" required /></label>
       <label class="checkbox-label"><input type="checkbox" id="git-fonts" /> Đồng bộ font vào repo private (mặc định giữ font trên máy)</label>
-      <div class="dialog-actions"><button class="button quiet" id="git-disconnect" type="button" disabled>Ngắt kết nối</button><button class="button primary" id="git-connect" type="submit">Kết nối</button></div>
+      <div class="dialog-actions"><button class="button quiet" id="git-disconnect" type="button" disabled>Ngắt kết nối</button><button class="button primary" id="git-connect" type="submit">Kết nối và mở bản mới nhất</button></div>
     </form>
     <section id="git-project-choice" class="sync-choice" hidden><strong>Repo có nhiều báo cáo</strong><label>Chọn báo cáo<select id="git-project-select"></select></label><div class="dialog-actions"><button id="git-project-cancel" class="button quiet">Hủy</button><button id="git-project-use" class="button primary">Dùng báo cáo này</button></div></section>
     <div id="git-message" class="git-message" role="status">Chọn repo private chứa báo cáo để mở hoặc lưu.</div>
+    <section id="sync-initial-choice" class="sync-choice" hidden>
+      <strong id="sync-choice-title">Mở bản mới nhất từ GitHub</strong><p id="sync-initial-description"></p><p id="sync-remote-head" class="muted"></p>
+      <div class="dialog-actions"><button id="git-keep-local" class="button quiet" disabled>Giữ bản đang soạn</button><button id="git-open-latest" class="button primary" disabled>Mở bản mới nhất trên GitHub</button></div>
+      <details id="sync-local-options"><summary>Đối chiếu hoặc lưu bản trên máy</summary><ul id="sync-changes"></ul><button id="git-initialize" class="button quiet" disabled>Lưu bản trên máy thành phiên bản mới</button><p class="muted">Thao tác này lưu nội dung từ trình duyệt lên GitHub. Có bản dự phòng local trước khi thay.</p></details>
+    </section>
     <section class="sync-panel" aria-label="Đồng bộ báo cáo">
       <h3>Đồng bộ báo cáo</h3><p id="sync-destination" class="sync-destination">Chưa kết nối</p>
       <p>Bấm nút khi muốn lấy bản mới và lưu các thay đổi lên GitHub. Mỗi lần lưu có thay đổi sẽ tạo một phiên bản có thời gian.</p>
       <button id="git-sync-now" class="button primary" disabled>Đồng bộ ngay</button>
       <p id="sync-status" role="status">Chưa kết nối</p>
       <dl class="sync-metrics"><div><dt>Kiểm tra gần nhất</dt><dd id="sync-last-check">—</dd></div><div><dt>Lần lưu từ máy này</dt><dd id="sync-last-save">—</dd></div><div><dt>Phiên bản đang đối chiếu</dt><dd id="sync-last-version">—</dd></div></dl>
-    </section>
-    <section id="sync-initial-choice" class="sync-choice" hidden>
-      <strong>Chọn bản để bắt đầu</strong><p id="sync-initial-description"></p><p id="sync-remote-head" class="muted"></p>
-      <ul id="sync-changes"></ul><button id="git-initialize" class="button primary" disabled>Lưu bản trên máy thành phiên bản mới</button>
-      <p class="muted">Có bản dự phòng local trước khi thay. Các lần sau dùng mốc commit để đối chiếu khi bạn bấm Đồng bộ ngay.</p>
     </section>
     <label>Nội dung commit<input id="git-commit-message" value="Update LaTeX report" maxlength="200" /></label>
     <div class="dialog-actions"><button class="button quiet" id="git-review" disabled>Đối chiếu để chọn bản lưu</button><button class="button quiet" id="git-pull" disabled>Mở bản GitHub mới nhất</button><button class="button primary" id="close-git">Đóng</button></div>

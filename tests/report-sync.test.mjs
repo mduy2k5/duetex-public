@@ -62,6 +62,93 @@ test('first connection with different files offers a choice without writing anyt
     assert.equal(t.server.calls.some(call => call.method !== 'GET'), false);
   } finally { t.manager.stop(); t.client.close(); }
 });
+
+test('fresh browser can open the latest GitHub report instead of publishing its untouched example', async () => {
+  const t = await setup();
+  try {
+    const remote = new Map(t.server.commits.get(t.server.head).files); remote.set(rootPath('main.tex'), enc('saved from another browser')); await t.server.advance(remote);
+    const starter = { files: new Map([['main.tex', enc('untouched example')]]), metadata };
+    t.server.calls.length = 0;
+    const prepared = await prepareSyncSession(t.client, starter, null, { starter });
+    assert.equal(prepared.canOpenLatest, true); assert.equal(prepared.localChanged, false);
+    assert.equal(prepared.remote.head, t.server.head);
+    assert.equal(text(projectFromSnapshot(prepared.remote).files.get('main.tex')), 'saved from another browser');
+    assert.equal(t.server.calls.some(c => c.method !== 'GET'), false);
+    // After adopting the read snapshot, a manual sync is a no-op, not an upload
+    // of the example document from this new browser.
+    const project = projectFromSnapshot(prepared.remote);
+    const result = await t.client.save(project.files, metadata, prepared.remote);
+    assert.equal(result.changed, false);
+    assert.equal(t.server.calls.some(c => c.method !== 'GET'), false);
+  } finally { t.manager.stop(); t.client.close(); }
+});
+
+test('returning browser with a clean checkpoint can open remote updates immediately', async () => {
+  const t = await setup();
+  try {
+    const remote = new Map(t.server.commits.get(t.server.head).files); remote.set(rootPath('chapter.tex'), enc('newest remote chapter')); await t.server.advance(remote);
+    const prepared = await prepareSyncSession(t.client, t.local, t.checkpoint);
+    assert.equal(prepared.mode, 'resumed'); assert.equal(prepared.canOpenLatest, true);
+    assert.equal(prepared.localChanged, false); assert.equal(prepared.base.head, t.baseline.head);
+    assert.equal(text(prepared.remote.files.get('chapter.tex')), 'newest remote chapter');
+  } finally { t.manager.stop(); t.client.close(); }
+});
+
+test('unsaved edits in a returning browser require a choice and keep their original merge base', async () => {
+  const t = await setup();
+  try {
+    t.local.files.set('main.tex', enc('unsaved in this browser'));
+    const remote = new Map(t.server.commits.get(t.server.head).files); remote.set(rootPath('main.tex'), enc('saved in another browser')); await t.server.advance(remote);
+    const prepared = await prepareSyncSession(t.client, t.local, t.checkpoint);
+    assert.equal(prepared.canOpenLatest, false); assert.equal(prepared.localChanged, true);
+    assert.equal(prepared.base.head, t.baseline.head);
+    assert.equal(text(t.local.files.get('main.tex')), 'unsaved in this browser');
+    assert.equal(t.checkpoint.head, t.baseline.head);
+    assert.equal(t.server.calls.some(c => c.method !== 'GET'), false);
+  } finally { t.manager.stop(); t.client.close(); }
+});
+
+test('an edited example, imported draft or changed compiler is never treated as a fresh browser', async () => {
+  const t = await setup();
+  try {
+    const starter = { files: new Map([['main.tex', enc('example')]]), metadata };
+    for (const local of [
+      { files: new Map([['main.tex', enc('my unsaved edits')]]), metadata },
+      { files: new Map([...starter.files, ['chapter.tex', enc('imported text')]]), metadata },
+      { files: starter.files, metadata: { ...metadata, engine: 'lualatex' } },
+    ]) {
+      const prepared = await prepareSyncSession(t.client, local, null, { starter });
+      assert.equal(prepared.canOpenLatest, false); assert.equal(prepared.localChanged, true);
+    }
+    assert.equal(t.server.calls.some(c => c.method !== 'GET'), false);
+  } finally { t.manager.stop(); t.client.close(); }
+});
+
+test('opening latest rechecks HEAD after an earlier choice instead of using a stale pending snapshot', async () => {
+  const t = await setup();
+  try {
+    const local = { files: new Map([['main.tex', enc('local draft')]]), metadata };
+    const old = await prepareSyncSession(t.client, local, null);
+    const remote = new Map(t.server.commits.get(t.server.head).files); remote.set(rootPath('main.tex'), enc('new version while dialog was open')); await t.server.advance(remote);
+    const latest = await prepareSyncSession(t.client, local, null);
+    assert.notEqual(latest.remote.head, old.remote.head);
+    assert.equal(latest.remote.head, t.server.head);
+    assert.equal(text(latest.remote.files.get('main.tex')), 'new version while dialog was open');
+    assert.equal(text(local.files.get('main.tex')), 'local draft');
+    assert.equal(t.server.calls.some(c => c.method !== 'GET'), false);
+  } finally { t.manager.stop(); t.client.close(); }
+});
+
+test('a new repo without a report offers creation and never opens an empty project', async () => {
+  const { server, client } = await fixture();
+  const starter = { files: new Map([['main.tex', enc('example')]]), metadata };
+  try {
+    const prepared = await prepareSyncSession(client, starter, null, { starter });
+    assert.equal(prepared.mode, 'empty'); assert.equal(prepared.hasRemoteReport, false);
+    assert.equal(prepared.canOpenLatest, false);
+    assert.equal(server.calls.some(c => c.method !== 'GET'), false);
+  } finally { client.close(); }
+});
 test('manual sync checks only the current head when unchanged and creates no empty versions', async () => {
   const t = await setup();
   try {
