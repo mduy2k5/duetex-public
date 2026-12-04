@@ -44,6 +44,9 @@ export function fromBase64(value) { return Uint8Array.from(atob(value.replace(/\
 export class ConflictError extends Error {
   constructor(paths) { super(`Có xung đột ở ${paths.join(', ')}. Bản trên máy vẫn được giữ. Xuất ZIP và đối chiếu với bản GitHub trước khi lưu lại.`); this.paths = paths; }
 }
+export class FolderChoiceRequired extends Error {
+  constructor(folders) { super('Repo có nhiều báo cáo. Chọn báo cáo để kết nối.'); this.folders = [...folders].sort(); }
+}
 class GitHubResponseError extends Error {}
 
 // Merge whole files using the last common snapshot. A same-file edit on both
@@ -62,8 +65,9 @@ export function mergeIndices(base, local, remote) {
 
 export class GitHubProject {
   #token; #fetch; #abort = new AbortController(); #blobs = new Map();
-  constructor(config, token, request = fetch) {
+  constructor(config, token, request = fetch, { onProgress = () => {} } = {}) {
     this.config = normalizeConfig(config);
+    this.onProgress = onProgress;
     if (!token?.trim() || /[\r\n\0]/.test(token)) throw Error('Cần token GitHub cho phiên làm việc này.');
     // Browser fetch is a branded global method. Invoking the unbound function
     // as this.#fetch() makes the client its receiver and can throw before I/O.
@@ -132,7 +136,7 @@ export class GitHubProject {
     // their own main.tex. Otherwise never guess between distinct projects.
     let folder = folders.includes('') ? '' : folders[0] || '';
     if (!folders.includes('') && folders.length > 1) {
-      if (!chooseFolder) throw Error(`Repo có nhiều báo cáo: ${folders.slice(0, 5).join(', ')}. Chọn báo cáo để kết nối.`);
+      if (!chooseFolder) throw new FolderChoiceRequired(folders);
       folder = await chooseFolder([...folders].sort());
       if (folder == null) throw Error('Đã hủy chọn báo cáo.');
       if (!folders.includes(folder)) throw Error('Báo cáo được chọn không nằm trong danh sách của repo.');
@@ -168,9 +172,10 @@ export class GitHubProject {
       if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_FILE || (total += entry.size) > MAX_BYTES) throw Error('Dự án vượt giới hạn 20 MiB/tệp hoặc 150 MiB tổng.');
     }
     const files = new Map(), index = {};
-    for (const entry of entries) {
+    for (const [position, entry] of entries.entries()) {
       index[entry.path] = entry.sha;
       if (!loadFiles) continue;
+      this.onProgress({ loaded: position, total: entries.length, path: entry.path });
       let bytes = this.#blobs.get(entry.sha);
       if (!bytes) {
         const blob = await this.api(`/git/blobs/${entry.sha}`);
@@ -180,6 +185,7 @@ export class GitHubProject {
         this.#blobs.set(entry.sha, bytes);
       }
       files.set(entry.path, bytes.slice());
+      this.onProgress({ loaded: position + 1, total: entries.length, path: entry.path });
     }
     return { head, tree, files, index, configKey: configKey(this.config) };
   }

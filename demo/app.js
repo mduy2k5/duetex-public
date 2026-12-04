@@ -8,6 +8,7 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { unzipSync, zipSync } from 'fflate';
 import * as pdfjs from 'pdfjs-dist';
 import { GitHubProject, configKey, normalizeConfig, parseRepoUrl, projectFromSnapshot } from './github-sync.js';
+import { GitHubConnection, bindReportPicker } from './github-connection.js';
 import { draftRecord, checkpointRecord } from './draft-storage.js';
 import { ReportSync, prepareSyncSession, describeChanges, initialLocalFiles } from './report-sync.js';
 import { replacePdfDocument } from './pdf-preview.js';
@@ -282,6 +283,9 @@ function setBusy(value) {
   $('git-disconnect').disabled = value || gitBusy || !gitClient;
   for (const id of ['git-initialize', 'git-review', 'git-refresh-history', 'git-open-latest', 'git-keep-local']) $(id).disabled = value || gitBusy || !gitClient;
   $('git-restore-backup').disabled = value || gitBusy;
+  $('git-project-use').disabled = value || gitBusy || !connectionFlow.pending;
+  $('git-project-select').disabled = value || gitBusy;
+  $('git-project-cancel').disabled = gitBusy;
 }
 function logsVisible(value) { $('logs-panel').hidden = !value; $('toggle-logs').setAttribute('aria-expanded', String(value)); }
 function showLog(text) { log = text || ''; $('compile-log').textContent = log || 'Chưa có nhật ký.'; }
@@ -435,7 +439,7 @@ window.addEventListener('focus', () => { if (swRegistration && Date.now() - last
 window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); compile(); } });
 window.addEventListener('resize', () => pdfPreview.relayout());
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushEditor(); save(); } });
-window.addEventListener('beforeunload', () => { worker?.terminate(); reportSync?.stop(); gitClient?.close(); });
+window.addEventListener('beforeunload', () => { worker?.terminate(); reportSync?.stop(); gitClient?.close(); connectionFlow.cancelChoice(); });
 
 function setGitBusy(value) {
   gitBusy = value; setBusy(busy);
@@ -454,19 +458,34 @@ function fillGitForm() {
   $('git-fonts').checked = gitConfig.includeFonts;
 }
 function readLocalProject() { flushEditor(); return { files: new Map([...files].map(([p,b]) => [p,b.slice()])), metadata: { main, engine } }; }
-function chooseGitFolder(folders) {
-  const panel = $('git-project-choice'), select = $('git-project-select'), dialog = $('git-dialog');
-  if (!dialog.open) return Promise.resolve(null);
-  select.replaceChildren();
-  for (const folder of folders) { const option = document.createElement('option'); option.value = folder; option.textContent = folder; select.append(option); }
-  panel.hidden = false; gitNotice('Chọn một báo cáo trong danh sách để tiếp tục kết nối.'); select.focus();
-  return new Promise(resolve => {
-    const finish = folder => { panel.hidden = true; dialog.removeEventListener('close', cancel); $('git-project-use').onclick = null; $('git-project-cancel').onclick = null; resolve(folder); };
-    const cancel = () => finish(null);
-    $('git-project-use').onclick = () => finish(select.value);
-    $('git-project-cancel').onclick = cancel;
-    dialog.addEventListener('close', cancel, { once: true });
-  });
+const connectionFlow = new GitHubConnection({
+  createClient: (config, token) => new GitHubProject(config, token, fetch, { onProgress({ loaded, total, path }) {
+    if (gitBusy) gitNotice(`Đang tải báo cáo · ${loaded}/${total} tệp · ${path}`);
+  } }),
+  onBusy: setGitBusy,
+  onChoice(folders) {
+    const panel = $('git-project-choice'), select = $('git-project-select');
+    select.replaceChildren(); panel.hidden = !folders;
+    if (folders) {
+      for (const folder of folders) { const option = document.createElement('option'); option.value = folder; option.textContent = folder; select.append(option); }
+      gitNotice('Chọn báo cáo rồi bấm Dùng báo cáo này để tải bản mới nhất.'); select.focus();
+    }
+    setBusy(busy);
+  },
+  async onOpen(client) {
+    if (!$('git-dialog').open) throw Error('Đã đóng hộp kết nối. Bấm GitHub để kết nối lại.');
+    reportSync?.stop(); gitClient?.close(); gitClient = client; gitConfig = { ...client.config }; historyHead = null;
+    fillGitForm(); reportSync = createReportSync(client);
+    gitNotice('Đang mở bản báo cáo mới nhất…');
+    await prepareLinkedDraft({ openLatest: true });
+  },
+  onError(error, client) { if (client && client === gitClient) clearGitLink(); showGitError(error.message); },
+});
+function clearGitLink() {
+  reportSync?.stop(); reportSync = null; gitClient?.close(); gitClient = null; pendingRemote = null;
+  gitConfig = emptyGitConfig(); historyHead = null; fillGitForm(); $('git-token').value = '';
+  $('project-title').textContent = 'Bản thảo trên máy'; $('github-state').textContent = 'GitHub · Chưa kết nối';
+  $('sync-destination').textContent = 'Chưa kết nối'; $('sync-initial-choice').hidden = true; $('git-history').replaceChildren();
 }
 function sameBytes(a, b) { return !!a && !!b && a.length === b.length && a.every((byte, i) => byte === b[i]); }
 function resetSyncLink() { syncCheckpoint = null; pendingRemote = null; reportSync?.resetBase(); $('sync-initial-choice').hidden = true; }
@@ -572,22 +591,22 @@ async function refreshHistory() {
 }
 $('show-github').onclick = () => { fillGitForm(); $('git-dialog').showModal(); };
 $('close-git').onclick = () => $('git-dialog').close();
+$('git-dialog').addEventListener('close', () => { if (connectionFlow.pending) connectionFlow.cancelChoice(); });
+bindReportPicker({ useButton: $('git-project-use'), cancelButton: $('git-project-cancel'), select: $('git-project-select'), flow: connectionFlow, isBusy: () => busy || gitBusy, onCancel: () => gitNotice('Đã hủy chọn báo cáo. Bản đang soạn được giữ nguyên.') });
+for (const id of ['git-url', 'git-branch', 'git-folder', 'git-fonts', 'git-token']) $(id).addEventListener('input', () => {
+  if (connectionFlow.pending) { connectionFlow.cancelChoice(); gitNotice('Cấu hình đã đổi. Nhập token và bấm kết nối lại.'); }
+});
 $('git-form').onsubmit = async event => {
   event.preventDefault(); if (gitBusy || busy) return;
-  let candidate;
   try {
     const config = normalizeConfig({ ...parseRepoUrl($('git-url').value), branch: $('git-branch').value, folder: $('git-folder').value, includeFonts: $('git-fonts').checked });
-    candidate = new GitHubProject(config, $('git-token').value);
-    $('git-token').value = ''; setGitBusy(true); gitNotice('Đang kết nối và kiểm tra bản mới nhất…');
-    await candidate.resolveFolder({ chooseFolder: chooseGitFolder });
-    reportSync?.stop(); gitClient?.close(); gitClient = candidate; gitConfig = { ...candidate.config }; historyHead = null;
-    fillGitForm();
-    reportSync = createReportSync(candidate);
-    await prepareLinkedDraft({ openLatest: true });
-  } catch (error) { if (candidate !== gitClient) candidate?.close(); showGitError(error.message); }
+    const token = $('git-token').value; $('git-token').value = '';
+    gitNotice('Đang kết nối và kiểm tra bản mới nhất…');
+    await connectionFlow.connect(config, token);
+  } catch (error) { showGitError(error.message); }
   finally { $('git-token').value = ''; setGitBusy(false); }
 };
-$('git-disconnect').onclick = () => { reportSync?.stop(); reportSync = null; gitClient?.close(); gitClient = null; pendingRemote = null; gitConfig = emptyGitConfig(); historyHead = null; fillGitForm(); $('git-token').value = ''; $('project-title').textContent = 'Bản thảo trên máy'; $('github-state').textContent = 'GitHub · Chưa kết nối'; $('sync-destination').textContent = 'Chưa kết nối'; $('sync-initial-choice').hidden = true; $('git-history').replaceChildren(); gitNotice('Đã quên URL và token. Mốc hash vẫn được giữ để đối chiếu khi bạn kết nối lại.'); setBusy(busy); };
+$('git-disconnect').onclick = () => { connectionFlow.cancelChoice(); clearGitLink(); gitNotice('Đã quên URL và token. Mốc hash vẫn được giữ để đối chiếu khi bạn kết nối lại.'); setBusy(busy); };
 $('git-pull').onclick = async () => {
   if (gitBusy || busy || !gitClient) return;
   try {
