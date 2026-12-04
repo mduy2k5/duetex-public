@@ -1,0 +1,25 @@
+{
+  "name": "duetex-public",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "node scripts/serve-demo.mjs",
+    "build": "node scripts/build-demo.mjs",
+    "prepare:engine": "node scripts/prepare-demo-engine.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/legacy-modes": "6.5.5",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "fflate": "0.8.3",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": { "esbuild": "0.27.3" }
+}

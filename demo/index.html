@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#153c35" />
+  <meta name="description" content="Viết LaTeX và biên dịch PDF ngay trong trình duyệt. Demo nghiên cứu DueTeX." />
+  <title>DueTeX · LaTeX trên trình duyệt</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="DueTeX trang chính"><span class="brand-mark">D<span>τ</span></span><span>DueTeX<span class="brand-sub">BROWSER LAB</span></span></a>
+    <div class="project-heading"><span class="project-label">KHÔNG GIAN LÀM VIỆC</span><strong id="project-title">Một ý tưởng bắt đầu ở đây</strong></div>
+    <div class="header-actions"><span class="privacy-pill"><span class="shield">◇</span> Biên dịch trên máy bạn</span><button class="button quiet" id="export-project">Xuất ZIP</button><button class="button quiet" id="git-save" disabled>Lưu lên GitHub</button><button class="button primary" id="compile"><span class="play-symbol">▶</span><span id="compile-label">Biên dịch</span><kbd>Ctrl ↵</kbd></button><button class="button danger" id="cancel" hidden>Hủy</button></div>
+  </header>
+  <main class="workspace">
+    <aside class="file-sidebar" aria-label="Tệp dự án">
+      <div class="sidebar-heading"><h2>Tệp dự án</h2><button class="icon-button" id="new-file" aria-label="Tạo tệp mới" title="Tạo tệp mới">+</button></div>
+      <div class="sidebar-import"><button class="button import-button" id="import-files">＋ Nhập tệp / ZIP</button><button class="button font-button" id="import-fonts">Aa <span>Nhập font riêng</span></button></div>
+      <input id="file-input" type="file" multiple hidden accept=".zip,.tex,.bib,.bbl,.txt,.md,.csv,.ris,.svg,.bst,.sty,.cls,.def,.ltx,.png,.jpg,.jpeg,.pdf,.ttf,.otf,.ttc" />
+      <input id="font-input" type="file" multiple hidden accept=".ttf,.otf,.ttc" />
+      <label class="main-file-label">Tệp chính<select id="main-file" aria-label="Tệp LaTeX chính"></select></label>
+      <nav id="file-tree" class="file-tree" aria-label="Danh sách tệp"></nav>
+      <div class="sidebar-bottom"><div class="local-note"><span class="local-icon">▣</span><div><strong id="save-status">Đang mở bản thảo…</strong><span id="storage-label">Lưu trên trình duyệt này</span></div></div><button class="text-button" id="show-github"><strong id="github-state">GitHub · Chưa kết nối</strong></button><br /><button class="text-button" id="show-about">Về bản demo này</button></div>
+    </aside>
+    <section class="writing-pane" aria-label="Soạn thảo LaTeX">
+      <div class="pane-toolbar"><div class="file-tab"><span class="tex-icon">T<span>e</span>X</span><strong id="active-name">main.tex</strong><span id="dirty-dot" class="modified-dot" hidden></span></div><div class="toolbar-right"><button class="icon-button" id="download-file" title="Tải tệp hiện tại" aria-label="Tải tệp hiện tại">↓</button><button class="icon-button" id="delete-file" title="Xóa tệp hiện tại" aria-label="Xóa tệp hiện tại">×</button></div></div>
+      <div class="editor-hint"><label class="engine-label">Compiler <select id="engine" aria-label="Bộ biên dịch"><option value="xelatex">XeLaTeX</option><option value="pdflatex">pdfLaTeX</option><option value="lualatex">LuaLaTeX</option></select></label><button id="load-sample" class="text-button">Mở mẫu</button></div>
+      <div id="editor" class="editor"></div>
+      <div id="binary-preview" class="binary-preview" hidden></div>
+      <footer class="editor-footer"><span id="cursor-position">Dòng 1, cột 1</span><span id="document-size">UTF-8</span></footer>
+    </section>
+    <section class="preview-pane" aria-label="Xem trước PDF">
+      <div class="pane-toolbar preview-toolbar"><div class="preview-title"><span class="pdf-icon">▤</span><strong>Bản PDF</strong><span id="pdf-status" class="muted">Chưa biên dịch</span></div><button class="icon-button" id="download-pdf" disabled aria-label="Tải PDF" title="Tải PDF">↓</button></div>
+      <div class="preview-controls"><div class="pagination"><button class="icon-button" id="previous-page" disabled aria-label="Trang trước">‹</button><span id="page-label">— / —</span><button class="icon-button" id="next-page" disabled aria-label="Trang tiếp">›</button></div><label class="zoom-label">Thu phóng<select id="zoom" aria-label="Thu phóng PDF"><option value="fit">Vừa trang</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option></select></label></div>
+      <div class="pdf-scroll" id="pdf-scroll">
+        <div class="empty-preview" id="empty-preview"><div class="paper-illustration" aria-hidden="true"><div class="paper-corner"></div><span class="paper-math">∫</span><i></i><i></i><i></i></div><span class="eyebrow">TỪ DÒNG MÃ ĐẾN TRANG GIẤY</span><h1>Ý tưởng của bạn,<br />thành hình trên PDF.</h1><p>Viết một vài dòng LaTeX và nhấn <strong>Biên dịch</strong>.<br />Kết quả sẽ xuất hiện ngay tại đây.</p><div class="empty-details"><span>✓ Hỗ trợ tiếng Việt</span><span>✓ Font của riêng bạn</span></div></div>
+        <div class="pdf-page" id="pdf-page" hidden><canvas id="pdf-canvas" role="img" aria-label="Trang PDF"></canvas><div id="pdf-text" class="sr-only"></div></div>
+      </div>
+      <div class="compile-notice" id="compile-notice"><span class="notice-icon">◈</span><div><strong>Bộ TeX chỉ cần tải một lần</strong><p>Lần đầu khoảng 120 MiB, sau đó lưu trong cache. Tệp của bạn được biên dịch ngay trong trình duyệt.</p></div></div>
+      <section class="logs-panel" id="logs-panel" hidden aria-label="Nhật ký biên dịch"><div class="logs-header"><strong>Nhật ký biên dịch</strong><button id="download-log" class="text-button">Tải log</button><button id="close-logs" class="icon-button" aria-label="Đóng nhật ký">×</button></div><div id="error-summary" class="error-summary" hidden></div><pre id="compile-log" tabindex="0">Chưa có nhật ký.</pre></section>
+    </section>
+  </main>
+  <footer class="statusbar"><div class="engine-state"><span id="status-dot" class="status-dot idle"></span><span id="engine-status" role="status" aria-live="polite">Sẵn sàng viết</span></div><div class="status-metrics"><span id="timing">XeLaTeX · TeX Live 2026</span><button id="toggle-logs" class="text-button" aria-expanded="false">Nhật ký</button><span class="demo-label">DEMO NGHIÊN CỨU</span></div></footer>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="file-dialog"><form id="file-form"><span class="eyebrow">DỰ ÁN CỦA BẠN</span><h2>Tạo tệp mới</h2><label>Tên tệp<input id="new-file-name" placeholder="chapters/mo-dau.tex" required autocomplete="off" /></label><p class="muted">Hỗ trợ thư mục và các tệp .tex, .bib, .sty, .cls.</p><div class="dialog-actions"><button class="button quiet" type="button" id="cancel-file">Hủy</button><button class="button primary" type="submit">Tạo tệp</button></div></form></dialog>
+  <dialog id="about-dialog"><div class="about-body"><span class="eyebrow">DUETEX · BROWSER LAB</span><h2>Một compiler nằm trong trình duyệt.</h2><p>Demo dùng BusyTeX WebAssembly trong Web Worker để biến mã LaTeX thành PDF trên máy bạn. Có thể dùng font và ảnh nhập từ máy, lưu bản thảo cục bộ và xuất ZIP.</p><p>Bộ TeX được chia thành các phần nhỏ, kiểm tra SHA-256 và cache bằng Service Worker. Gói hoặc font TeX còn thiếu được tải từ máy chủ thư viện công cộng <code>texlive2026.texlyre.org</code>. Máy chủ này nhận tên tệp cần tải; ứng dụng không gửi nội dung bản thảo để biên dịch.</p><p><strong>Phạm vi demo:</strong> XeLaTeX, pdfLaTeX và LuaLaTeX; nhiều tệp, BibTeX, font riêng và PDF. Có mở và lưu báo cáo trong repo GitHub private bằng token của từng người. Các sửa đổi khác tệp được gộp; xung đột cùng tệp sẽ dừng để bạn đối chiếu. Chưa có Biber hoặc sửa đồng thời từng phím như Overleaf.</p><p class="muted">BusyTeX/TeXlyre: AGPL-3.0. Mã nguồn demo và giấy phép được cung cấp cùng bản phát hành.</p><p><a href="./source.zip" download>Mã nguồn demo</a> · <a href="./engine/LICENSE" target="_blank" rel="noopener">Giấy phép</a> · <a href="https://github.com/TeXlyre/texlyre-busytex-build" target="_blank" rel="noopener">Dự án gốc</a></p><div class="dialog-actions"><button class="button quiet" id="persist-storage">Giữ dữ liệu trên máy</button><button class="button primary" id="close-about">Đã hiểu</button></div></div></dialog>
+  <dialog id="git-dialog"><div class="about-body">
+    <span class="eyebrow">BÁO CÁO RIÊNG TƯ</span><h2>Kết nối GitHub</h2>
+    <p>Mỗi người dùng token riêng có quyền <strong>Contents: Read and write</strong> cho repo báo cáo. Token chỉ giữ trong phiên này, không được lưu trên máy hay gửi cho nơi host web.</p>
+    <form id="git-form" autocomplete="off">
+      <div class="git-fields"><label>Owner<input id="git-owner" required spellcheck="false" /></label><label>Repo private<input id="git-repo" required spellcheck="false" /></label><label>Nhánh<input id="git-branch" required spellcheck="false" /></label><label>Thư mục báo cáo<input id="git-folder" required spellcheck="false" /></label></div>
+      <label>GitHub token<input id="git-token" type="password" autocomplete="off" spellcheck="false" placeholder="Nhập token cho phiên làm việc" required /></label>
+      <label class="checkbox-label"><input type="checkbox" id="git-fonts" /> Đồng bộ font vào repo private (mặc định giữ font trên máy)</label>
+      <div class="dialog-actions"><button class="button quiet" id="git-disconnect" type="button" disabled>Ngắt kết nối</button><button class="button primary" id="git-connect" type="submit">Kết nối</button></div>
+    </form>
+    <div id="git-message" class="git-message" role="status">Chọn repo private chứa báo cáo để mở hoặc lưu.</div>
+    <label>Nội dung commit<input id="git-commit-message" value="Update LaTeX report" maxlength="200" /></label>
+    <div class="dialog-actions"><button class="button quiet" id="git-pull" disabled>Mở bản GitHub</button><button class="button primary" id="close-git">Đóng</button></div>
+    <p class="muted">Sửa cùng một tệp ở cả hai máy sẽ cần đối chiếu trước khi lưu. Bạn luôn có thể Xuất ZIP để giữ riêng bản trên máy.</p>
+  </div></dialog>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

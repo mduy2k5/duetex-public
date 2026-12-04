@@ -1,0 +1,481 @@
+import { EditorState, Compartment } from '@codemirror/state';
+import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { StreamLanguage, syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@codemirror/language';
+import { stex } from '@codemirror/legacy-modes/mode/stex';
+import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
+import { unzipSync, zipSync } from 'fflate';
+import * as pdfjs from 'pdfjs-dist';
+import { GitHubProject, configKey, normalizeConfig, projectFromSnapshot } from './github-sync.js';
+const BASE = new URL('./', import.meta.url);
+const asset = path => new URL(path, BASE).href;
+pdfjs.GlobalWorkerOptions.workerSrc = asset('pdf.worker.mjs');
+
+const $ = id => document.getElementById(id);
+const MAX_TOTAL = 150 * 1024 * 1024;
+const textExtensions = /\.(tex|bib|bbl|bst|sty|cls|def|ltx|txt|md|csv|ris|svg)$/i;
+const supported = /\.(tex|bib|bbl|bst|sty|cls|def|ltx|txt|md|csv|ris|svg|png|jpg|jpeg|pdf|ttf|otf|ttc)$/i;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const starter = String.raw`\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+\else
+  \usepackage{fontspec}
+  \setmainfont{Latin Modern Roman}
+\fi
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+
+\title{Những ý tưởng đáng được viết ra}
+\author{Không gian viết của bạn}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Một trang giấy mới, một ý tưởng mới.
+Tài liệu này được biên dịch ngay trên
+trình duyệt của bạn bằng WebAssembly.
+\end{abstract}
+
+\input{chapters/gioi-thieu}
+
+\section{Một chút toán học}
+Với mọi $a,b \in \mathbb{R}$:
+\begin{equation}
+  (a+b)^2 = a^2 + 2ab + b^2.
+\end{equation}
+
+Và một kết quả quen thuộc:
+\[
+  \int_0^1 x^2\,dx = \frac{1}{3}.
+\]
+
+\section{Tiếp tục câu chuyện}
+Sửa nội dung bên trái, nhấn Biên dịch
+và xem những dòng mã thành trang giấy.
+
+\end{document}
+`;
+const newProject = () => new Map([
+  ['main.tex', encoder.encode(starter)],
+  ['chapters/gioi-thieu.tex', encoder.encode(String.raw`\section{Bắt đầu từ một ý tưởng}
+LaTeX giúp bạn tập trung vào nội dung,
+để việc trình bày được thực hiện nhất quán.
+
+Tiếng Việt đầy đủ dấu: ă, â, đ, ê, ô, ơ, ư.
+Bạn có thể nhập thêm tệp, ảnh và font riêng.
+`)],
+  ['references.bib', encoder.encode('@book{knuth1984,\n  author = {Donald E. Knuth},\n  title = {The TeXbook},\n  year = {1984},\n  publisher = {Addison-Wesley}\n}\n')],
+]);
+let files = newProject();
+let active = 'main.tex';
+let main = 'main.tex';
+let engine = 'xelatex';
+let editor;
+let editorPath;
+const editorStates = new Map();
+let sourceRevision = 0;
+let compiledRevision = -1;
+let worker = null;
+let workerReady = false;
+let busy = false;
+let sequence = 0;
+let initDeferred;
+let compileDeferred;
+let timeoutId;
+let ticker;
+let log = '';
+let pdfBytes = null;
+let pdfDocument = null;
+let pageNumber = 1;
+let rendering = null;
+let renderSequence = 0;
+let blobPreviewUrl;
+let fontPreview;
+let saveTimer;
+let toastTimer;
+let database;
+let swReady;
+let lastMetrics = null;
+const editability = new Compartment();
+let gitClient = null;
+let gitBase = null;
+let gitBusy = false;
+let gitConfig = { owner: 'mduy2k5', repo: 'duetex-private', branch: 'main', folder: 'reports/latex_20261203', includeFonts: false };
+
+function showToast(message) { clearTimeout(toastTimer); $('toast').textContent = message; $('toast').hidden = false; toastTimer = setTimeout(() => $('toast').hidden = true, 6000); }
+function status(message, type = 'idle') { $('engine-status').textContent = message; $('status-dot').className = `status-dot ${type}`; }
+function nameFor(path) { return path.split('/').pop(); }
+function humanSize(bytes) { return bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.max(1, Math.round(bytes / 1024))} KiB`; }
+function safePath(value) {
+  const path = value.replaceAll('\\', '/').replace(/^\.\//, '');
+  if (!path || path.startsWith('/') || /^[a-z]:/i.test(path) || path.includes('\0') || path.split('/').some(s => s === '..' || s === '' || s === '.')) throw Error(`Đường dẫn không hợp lệ: ${value}`);
+  if (path.length > 240) throw Error('Tên tệp quá dài.');
+  return path;
+}
+function totalSize(map = files) { let size = 0; map.forEach(b => size += b.byteLength); return size; }
+function stale() {
+  sourceRevision++;
+  $('dirty-dot').hidden = true;
+  if (pdfBytes) { $('pdf-status').textContent = 'Có thay đổi mới'; $('pdf-status').style.color = '#a1854d'; }
+  scheduleSave();
+  if (gitClient) $('github-state').textContent = 'GitHub · Có thay đổi trên máy';
+}
+function flushEditor() { if (editor && editorPath) { files.set(editorPath, encoder.encode(editor.state.doc.toString())); editorStates.set(editorPath, editor.state); } }
+function renderTree() {
+  $('file-tree').replaceChildren();
+  $('main-file').replaceChildren(...[...files.keys()].filter(p => /\.tex$/i.test(p)).map(path => { const option = document.createElement('option'); option.value = path; option.textContent = path; return option; }));
+  $('main-file').value = main;
+  let lastFolder;
+  for (const path of [...files.keys()].sort((a, b) => a === main ? -1 : b === main ? 1 : a.localeCompare(b))) {
+    const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    if (folder && folder !== lastFolder) { const label = document.createElement('div'); label.className = 'folder-label'; label.textContent = folder; $('file-tree').append(label); }
+    lastFolder = folder;
+    const row = document.createElement('button'); row.className = `file-row${path === active ? ' active' : ''}`; row.title = path;
+    row.setAttribute('aria-label', `Mở ${path}`); row.setAttribute('aria-current', path === active ? 'true' : 'false');
+    const type = document.createElement('span'); type.className = 'file-type';
+    type.textContent = /\.tex$/i.test(path) ? 'TEX' : /\.(otf|ttf|ttc)$/i.test(path) ? 'Aa' : /\.(png|jpe?g)$/i.test(path) ? '▧' : path.split('.').pop().toUpperCase();
+    const name = document.createElement('span'); name.className = 'file-name'; name.textContent = nameFor(path);
+    row.append(type, name); row.disabled = gitBusy; row.onclick = () => openFile(path); $('file-tree').append(row);
+  }
+  $('document-size').textContent = `${files.size} tệp · ${humanSize(totalSize())}`;
+}
+function cursorPosition(update) {
+  const position = update.state.selection.main.head;
+  const line = update.state.doc.lineAt(position);
+  $('cursor-position').textContent = `Dòng ${line.number}, cột ${position - line.from + 1}`;
+}
+function stateFor(path) {
+  return EditorState.create({ doc: decoder.decode(files.get(path)), extensions: [
+    editability.of(EditorView.editable.of(!gitBusy)),
+    lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), drawSelection(), history(), bracketMatching(), closeBrackets(), highlightSelectionMatches(),
+    StreamLanguage.define(stex), syntaxHighlighting(defaultHighlightStyle), EditorView.lineWrapping,
+    keymap.of([{ key: 'Mod-Enter', run: () => { compile(); return true; } }, indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...closeBracketsKeymap]),
+    EditorView.contentAttributes.of({ 'aria-label': 'Mã nguồn LaTeX', spellcheck: 'false' }),
+    EditorView.updateListener.of(update => { cursorPosition(update); if (update.docChanged) { files.set(path, encoder.encode(update.state.doc.toString())); stale(); $('document-size').textContent = `${files.size} tệp · ${humanSize(totalSize())}`; } }),
+  ] });
+}
+async function openFile(path) {
+  flushEditor(); active = path; editorPath = null;
+  if (blobPreviewUrl) { URL.revokeObjectURL(blobPreviewUrl); blobPreviewUrl = null; }
+  if (fontPreview) { document.fonts.delete(fontPreview); fontPreview = null; }
+  $('active-name').textContent = path;
+  $('delete-file').disabled = path === main || busy;
+  $('editor').hidden = !textExtensions.test(path);
+  $('binary-preview').hidden = textExtensions.test(path);
+  $('binary-preview').replaceChildren();
+  if (textExtensions.test(path)) {
+    editorPath = path;
+    const state = editorStates.get(path) || stateFor(path);
+    if (!editor) editor = new EditorView({ state, parent: $('editor') }); else editor.setState(state);
+    cursorPosition({ state });
+  } else {
+    const panel = $('binary-preview');
+    const heading = document.createElement('h3'); heading.textContent = nameFor(path);
+    const details = document.createElement('p'); details.textContent = `${humanSize(files.get(path).byteLength)} · Tệp được giữ cục bộ và đưa vào bộ nhớ compiler khi biên dịch.`;
+    if (/\.(png|jpe?g)$/i.test(path)) {
+      blobPreviewUrl = URL.createObjectURL(new Blob([files.get(path)])); const image = document.createElement('img'); image.src = blobPreviewUrl; image.alt = nameFor(path); panel.append(image);
+    } else {
+      const icon = document.createElement('span'); icon.className = 'binary-icon'; icon.textContent = /\.(otf|ttf|ttc)$/i.test(path) ? 'Aa' : '▤'; panel.append(icon);
+    }
+    panel.append(heading, details);
+    if (/\.(ttf|otf)$/i.test(path)) {
+      try { const font = new FontFace('DueTeXPreview', files.get(path).slice().buffer); await font.load(); if (active !== path) return; fontPreview = font; document.fonts.add(font); const sample = document.createElement('p'); sample.className = 'preview-font'; sample.style.fontFamily = 'DueTeXPreview'; sample.textContent = 'Tiếng Việt đầy đủ dấu.\nă â đ ê ô ơ ư · 0123456789'; panel.append(sample); } catch { /* Compilation may still support the font. */ }
+    }
+  }
+  renderTree(); scheduleSave();
+}
+
+async function openDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(`duetex-browser-lab:${BASE.pathname}`, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('projects');
+    request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+  });
+}
+async function dbRead() {
+  return new Promise((resolve, reject) => { const tx = database.transaction('projects'); const req = tx.objectStore('projects').get('draft'); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+}
+async function save() {
+  if (!database) return;
+  try {
+    const data = { files: [...files].map(([path, bytes]) => [path, bytes]), active, main, engine, gitConfig, gitBase, savedAt: Date.now() };
+    await new Promise((resolve, reject) => { const tx = database.transaction('projects', 'readwrite'); tx.objectStore('projects').put(data, 'draft'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+    $('save-status').textContent = 'Đã lưu trên máy';
+  } catch { $('save-status').textContent = 'Chưa lưu được · hãy xuất ZIP'; showToast('Không lưu được bản thảo trên trình duyệt. Hãy xuất ZIP để giữ dữ liệu.'); }
+}
+function scheduleSave() { $('save-status').textContent = 'Đang lưu…'; clearTimeout(saveTimer); saveTimer = setTimeout(save, 450); }
+
+async function importFiles(selected, fontsOnly = false) {
+  if (!selected.length) return;
+  flushEditor();
+  try {
+    let incoming = [];
+    for (const file of selected) {
+      if (file.size > 100 * 1024 * 1024) throw Error('Mỗi tệp nhập tối đa 100 MiB.');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (/\.zip$/i.test(file.name) && !fontsOnly) {
+        let expanded = 0; let count = 0;
+        const unpacked = unzipSync(bytes, { filter(entry) {
+          if (entry.name.endsWith('/') || entry.name.startsWith('__MACOSX/')) return false;
+          safePath(entry.name);
+          if (!supported.test(entry.name)) return false;
+          expanded += entry.originalSize;
+          if (++count > 300 || expanded > MAX_TOTAL) throw Error('ZIP vượt giới hạn 300 tệp hoặc 150 MiB sau giải nén.');
+          return true;
+        } });
+        let entries = Object.entries(unpacked);
+        const firstFolder = entries[0]?.[0].split('/')[0];
+        if (firstFolder && entries.every(([p]) => p.startsWith(firstFolder + '/'))) entries = entries.map(([p, b]) => [p.slice(firstFolder.length + 1), b]);
+        incoming.push(...entries);
+      } else {
+        if (!supported.test(file.name)) throw Error(`Không hỗ trợ tệp ${file.name}.`);
+        incoming.push([fontsOnly ? `fonts/${file.name}` : (file.webkitRelativePath || file.name), bytes]);
+      }
+    }
+    if (!incoming.length) throw Error('Không tìm thấy tệp được hỗ trợ.');
+    const replacesProject = selected.some(f => /\.zip$/i.test(f.name));
+    if (replacesProject && !confirm('Mở ZIP sẽ thay bản thảo hiện tại. Bạn đã xuất ZIP nếu cần giữ bản cũ chưa?')) return;
+    if (!replacesProject && incoming.some(([path]) => files.has(path)) && !confirm('Có tệp trùng tên. Thay bằng các tệp vừa nhập?')) return;
+    const next = replacesProject ? new Map() : new Map(files);
+    for (const [path, bytes] of incoming) next.set(safePath(path), bytes);
+    if (next.size > 300 || totalSize(next) > MAX_TOTAL) throw Error('Dự án vượt giới hạn 300 tệp hoặc 150 MiB.');
+    const nextMain = replacesProject || !next.has(main) ? (next.has('main.tex') ? 'main.tex' : [...next.keys()].find(p => /\.tex$/i.test(p))) : main;
+    if (!nextMain) throw Error('Dự án cần ít nhất một tệp .tex.');
+    files = next; main = nextMain; editorStates.clear(); editorPath = null;
+    active = replacesProject ? main : safePath(incoming[0][0]);
+    if (!files.has(active)) active = main;
+    stale(); openFile(active); showToast(`Đã nhập ${incoming.length} tệp${fontsOnly ? '. Dùng Path=fonts/ trong fontspec.' : '.'}`);
+    if (replacesProject) { gitBase = null; $('project-title').textContent = selected[0].name.replace(/\.zip$/i, ''); scheduleSave(); }
+  } catch (error) { showToast(error.message); }
+}
+function download(name, bytes, type = 'application/octet-stream') {
+  const url = URL.createObjectURL(new Blob([bytes], { type })); const link = document.createElement('a'); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+function setBusy(value) {
+  busy = value; $('compile').hidden = value; $('cancel').hidden = !value; $('delete-file').disabled = value || active === main;
+  for (const id of ['import-files', 'import-fonts', 'new-file', 'load-sample', 'engine', 'main-file']) $(id).disabled = value || gitBusy;
+  $('git-pull').disabled = value || gitBusy || !gitClient;
+  $('git-save').disabled = value || gitBusy || !gitClient;
+  $('git-connect').disabled = value || gitBusy;
+  $('git-disconnect').disabled = value || gitBusy || !gitClient;
+}
+function logsVisible(value) { $('logs-panel').hidden = !value; $('toggle-logs').setAttribute('aria-expanded', String(value)); }
+function showLog(text) { log = text || ''; $('compile-log').textContent = log || 'Chưa có nhật ký.'; }
+function resetWorker(reason) {
+  worker?.terminate(); worker = null; workerReady = false; clearTimeout(timeoutId); clearInterval(ticker);
+  const error = new Error(reason); initDeferred?.reject(error); compileDeferred?.reject(error); initDeferred = null; compileDeferred = null;
+}
+async function ensureServiceWorker() {
+  if (!('serviceWorker' in navigator)) throw Error('Trình duyệt chưa hỗ trợ Service Worker. Hãy dùng Chrome hoặc Edge mới qua HTTPS.');
+  if (!swReady) swReady = (async () => {
+    await navigator.serviceWorker.register(asset('sw.js'), { scope: BASE.pathname });
+    let readyTimer;
+    try { await Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => { readyTimer = setTimeout(() => reject(Error('Không cài được Service Worker. Kiểm tra kết nối rồi tải lại trang.')), 45000); })]); }
+    finally { clearTimeout(readyTimer); }
+    if (!navigator.serviceWorker.controller) await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(Error('Service Worker chưa điều khiển trang. Hãy tải lại trang.')), 15000); navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(timer); resolve(); }, { once: true }); });
+  })().catch(error => { swReady = null; throw error; });
+  return swReady;
+}
+async function ensureEngine() {
+  if (workerReady) return;
+  const requestedSequence = sequence;
+  await ensureServiceWorker();
+  if (requestedSequence !== sequence) throw Error('Đã hủy khởi tạo.');
+  const start = performance.now();
+  status('Đang nạp bộ TeX lần đầu · có thể mất vài phút', 'busy');
+  $('compile-notice').hidden = false;
+  worker = new Worker(asset('compile-worker.js'));
+  worker.onmessage = ({ data }) => {
+    if (data.type === 'ready') { workerReady = true; clearTimeout(timeoutId); initDeferred?.resolve(); initDeferred = null; }
+    else if (data.type === 'log') { if (log.length < 250000) { log += data.text + '\n'; if (!$('logs-panel').hidden) $('compile-log').textContent = log; } }
+    else if (data.type === 'result') { clearTimeout(timeoutId); if (data.id === sequence) compileDeferred?.resolve(data); compileDeferred = null; }
+    else if (data.type === 'exception') { clearTimeout(timeoutId); const error = new Error(data.message); initDeferred?.reject(error); compileDeferred?.reject(error); initDeferred = null; compileDeferred = null; }
+  };
+  worker.onerror = error => { error.preventDefault(); resetWorker('Không khởi tạo được bộ TeX. Hãy thử lại hoặc xem nhật ký.'); };
+  await new Promise((resolve, reject) => {
+    initDeferred = { resolve, reject };
+    timeoutId = setTimeout(() => resetWorker('Tải bộ TeX quá lâu. Dữ liệu bản thảo vẫn được giữ; hãy thử lại.'), 300000);
+    worker.postMessage({ type: 'init' });
+  });
+  lastMetrics = { initMs: Math.round(performance.now() - start), compileMs: null };
+  $('compile-notice').hidden = true;
+}
+async function compile() {
+  if (busy || gitBusy) return;
+  flushEditor();
+  if (!main || !files.has(main)) { showToast('Dự án cần một tệp .tex chính.'); return; }
+  if (totalSize() > MAX_TOTAL) { showToast('Dự án vượt 150 MiB. Hãy giảm dung lượng ảnh.'); return; }
+  const id = ++sequence;
+  const revision = sourceRevision;
+  const wasReady = workerReady;
+  $('error-summary').hidden = true; showLog(''); setBusy(true);
+  try {
+    await ensureEngine();
+    if (id !== sequence) return;
+    const start = performance.now();
+    ticker = setInterval(() => status(`Đang biên dịch ${main} · ${((performance.now() - start) / 1000).toFixed(0)} giây`, 'busy'), 1000);
+    status(`Đang biên dịch ${main}…`, 'busy');
+    const snapshot = [...files].map(([path, bytes]) => ({ path, bytes: bytes.slice().buffer }));
+    const result = await new Promise((resolve, reject) => {
+      compileDeferred = { resolve, reject };
+      timeoutId = setTimeout(() => resetWorker('Biên dịch vượt 10 phút và đã dừng. Bạn có thể sửa rồi biên dịch lại.'), 600000);
+      worker.postMessage({ type: 'compile', id, files: snapshot, main, engine }, snapshot.map(f => f.bytes));
+    });
+    if (id !== sequence) return;
+    showLog(result.log);
+    if (!result.success) {
+      const message = result.log?.split('\n').find(line => /^!|^.*(?:Error:|Fatal error)/.test(line)) || `Bộ TeX trả mã lỗi ${result.exitCode}. Mở nhật ký để xem chi tiết.`;
+      throw Error(message);
+    }
+    pdfBytes = result.pdf.slice();
+    if (pdfDocument) await pdfDocument.destroy();
+    pdfDocument = await pdfjs.getDocument({ data: result.pdf.slice(), standardFontDataUrl: asset('pdf-fonts/'), wasmUrl: asset('pdf-wasm/'), isEvalSupported: false, useSystemFonts: false }).promise;
+    compiledRevision = revision; pageNumber = 1;
+    $('empty-preview').hidden = true; $('pdf-page').hidden = false; $('download-pdf').disabled = false;
+    await renderPage();
+    const seconds = (result.duration / 1000).toFixed(2);
+    lastMetrics = { ...lastMetrics, compileMs: Math.round(result.duration), pages: pdfDocument.numPages, bytes: pdfBytes.length, warm: wasReady };
+    $('timing').textContent = `${pdfDocument.numPages} trang · ${seconds} s · ${humanSize(pdfBytes.length)}`;
+    $('pdf-status').textContent = revision === sourceRevision ? 'Đã cập nhật' : 'Có thay đổi mới'; $('pdf-status').style.color = '';
+    status(`Biên dịch thành công · ${pdfDocument.numPages} trang · ${seconds} giây`, 'ready');
+  } catch (error) {
+    if (id !== sequence) return;
+    $('error-summary').textContent = error.message; $('error-summary').hidden = false;
+    if (!log) showLog(error.message);
+    logsVisible(true); status('Biên dịch chưa thành công · xem nhật ký', 'error');
+    if (pdfBytes) { $('pdf-status').textContent = 'PDF của lần biên dịch trước'; $('pdf-status').style.color = '#ad6e49'; }
+    if (!workerReady) resetWorker(error.message);
+  } finally { if (id === sequence) { clearTimeout(timeoutId); clearInterval(ticker); setBusy(false); } }
+}
+async function renderPage() {
+  if (!pdfDocument) return;
+  const id = ++renderSequence;
+  if (rendering) { rendering.cancel(); try { await rendering.promise; } catch {} rendering = null; }
+  const page = await pdfDocument.getPage(pageNumber);
+  if (id !== renderSequence) return;
+  const normal = page.getViewport({ scale: 1 });
+  const scale = $('zoom').value === 'fit' ? Math.min(1.5, Math.max(.25, ($('pdf-scroll').clientWidth - 50) / normal.width)) : Number($('zoom').value);
+  const viewport = page.getViewport({ scale });
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const canvas = $('pdf-canvas'); canvas.width = Math.floor(viewport.width * dpr); canvas.height = Math.floor(viewport.height * dpr);
+  canvas.style.width = `${viewport.width}px`; canvas.style.height = `${viewport.height}px`; canvas.setAttribute('aria-label', `Trang ${pageNumber} trên ${pdfDocument.numPages}`);
+  rendering = page.render({ canvasContext: canvas.getContext('2d'), canvas, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
+  try { await rendering.promise; } catch (error) { if (error.name !== 'RenderingCancelledException') throw error; }
+  if (id !== renderSequence) return;
+  const text = await page.getTextContent(); $('pdf-text').textContent = text.items.map(item => item.str || '').join(' ');
+  $('page-label').textContent = `${pageNumber} / ${pdfDocument.numPages}`; $('previous-page').disabled = pageNumber <= 1; $('next-page').disabled = pageNumber >= pdfDocument.numPages;
+}
+
+$('compile').onclick = compile;
+$('cancel').onclick = () => { sequence++; resetWorker('Người dùng đã hủy.'); setBusy(false); status('Đã hủy · bản thảo vẫn được giữ trên máy'); showToast('Đã dừng worker. Lần sau sẽ dùng lại bộ TeX đã cache.'); };
+$('import-files').onclick = () => $('file-input').click(); $('import-fonts').onclick = () => $('font-input').click();
+$('file-input').onchange = event => { importFiles([...event.target.files]); event.target.value = ''; };
+$('font-input').onchange = event => { importFiles([...event.target.files], true); event.target.value = ''; };
+$('download-file').onclick = () => { flushEditor(); download(nameFor(active), files.get(active)); };
+$('export-project').onclick = () => { flushEditor(); download('duetex-project.zip', zipSync(Object.fromEntries(files), { level: 4 }), 'application/zip'); };
+$('download-pdf').onclick = () => pdfBytes && download('document.pdf', pdfBytes, 'application/pdf');
+$('download-log').onclick = () => download('compile.log', log, 'text/plain;charset=utf-8');
+$('toggle-logs').onclick = () => logsVisible($('logs-panel').hidden); $('close-logs').onclick = () => logsVisible(false);
+$('previous-page').onclick = () => { if (pageNumber > 1) { pageNumber--; renderPage().catch(e => showToast(e.message)); } };
+$('next-page').onclick = () => { if (pageNumber < pdfDocument.numPages) { pageNumber++; renderPage().catch(e => showToast(e.message)); } };
+$('zoom').onchange = () => renderPage().catch(e => showToast(e.message));
+$('engine').onchange = event => { engine = event.target.value; stale(); };
+$('main-file').onchange = event => { main = event.target.value; stale(); openFile(main); };
+$('new-file').onclick = () => { $('file-dialog').showModal(); $('new-file-name').focus(); };
+$('cancel-file').onclick = () => $('file-dialog').close();
+$('file-form').onsubmit = event => {
+  event.preventDefault();
+  try { const path = safePath($('new-file-name').value.trim()); if (!textExtensions.test(path)) throw Error('Tạo tệp .tex, .bib, .bst, .sty hoặc .cls.'); if (files.has(path)) throw Error('Tên tệp đã tồn tại.'); flushEditor(); files.set(path, new Uint8Array()); $('file-dialog').close(); $('new-file-name').value = ''; stale(); openFile(path); } catch (error) { showToast(error.message); }
+};
+$('delete-file').onclick = () => { if (active === main || !confirm(`Xóa ${active}? Bạn có thể giữ lại bằng cách xuất ZIP trước.`)) return; editorPath = null; files.delete(active); editorStates.delete(active); active = main; stale(); openFile(active); };
+$('load-sample').onclick = () => { if (!confirm('Thay bản thảo hiện tại bằng mẫu? Hãy xuất ZIP trước nếu cần giữ nội dung cũ.')) return; gitBase = null; editorPath = null; editorStates.clear(); files = newProject(); main = active = 'main.tex'; engine = 'xelatex'; $('engine').value = engine; $('project-title').textContent = 'Một ý tưởng bắt đầu ở đây'; stale(); openFile(main); };
+$('show-about').onclick = () => $('about-dialog').showModal(); $('close-about').onclick = () => $('about-dialog').close();
+$('persist-storage').onclick = async () => { try { const granted = await navigator.storage?.persist?.(); showToast(granted ? 'Trình duyệt đã cấp lưu trữ bền vững. Bạn vẫn nên sao lưu ZIP.' : 'Trình duyệt chưa cấp lưu trữ bền vững. Hãy xuất ZIP để sao lưu.'); } catch { showToast('Không yêu cầu được lưu trữ bền vững.'); } };
+navigator.serviceWorker?.addEventListener('message', ({ data }) => { if (data.type === 'engine-progress' && busy && !workerReady) status(`${data.cached ? 'Đọc cache' : 'Tải bộ TeX'} · ${data.name.endsWith('.wasm') ? 'compiler' : 'thư viện'} ${Math.round(data.loaded / data.total * 100)}%`, 'busy'); });
+window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); compile(); } });
+window.addEventListener('resize', () => { if (pdfDocument) renderPage().catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushEditor(); save(); } });
+window.addEventListener('beforeunload', () => worker?.terminate());
+
+function setGitBusy(value) {
+  gitBusy = value; setBusy(busy);
+  $('compile').disabled = value; $('delete-file').disabled = value || busy || active === main;
+  if (editor) editor.dispatch({ effects: editability.reconfigure(EditorView.editable.of(!value)) });
+  for (const row of $('file-tree').querySelectorAll('button')) row.disabled = value;
+}
+function showGitError(message) { $('git-message').textContent = message; $('git-message').className = 'git-message error'; showToast(message); }
+function gitNotice(message) { $('git-message').textContent = message; $('git-message').className = 'git-message'; }
+function fillGitForm() {
+  for (const key of ['owner', 'repo', 'branch', 'folder']) $(`git-${key}`).value = gitConfig[key];
+  $('git-fonts').checked = gitConfig.includeFonts;
+}
+async function acceptGitSnapshot(snapshot) {
+  const project = projectFromSnapshot(snapshot, { main });
+  if (!gitConfig.includeFonts) for (const [path, bytes] of files) if (/\.(ttf|otf|ttc)$/i.test(path)) project.files.set(path, bytes);
+  editorPath = null; editorStates.clear(); files = project.files; main = active = project.main; engine = project.engine; $('engine').value = engine;
+  gitBase = { head: snapshot.head, index: snapshot.index, configKey: snapshot.configKey };
+  $('project-title').textContent = `${gitConfig.repo} / ${gitConfig.folder}`;
+  stale(); await openFile(main); await save();
+  $('github-state').textContent = `GitHub · ${snapshot.head.slice(0, 7)}`;
+  if (!files.has('fonts/times.ttf') && new TextDecoder().decode(files.get(main)).includes('Path=fonts/')) showToast('Báo cáo dùng font riêng. Nhập các tệp font trên máy này trước khi biên dịch.');
+}
+$('show-github').onclick = () => { fillGitForm(); $('git-dialog').showModal(); };
+$('close-git').onclick = () => $('git-dialog').close();
+$('git-form').onsubmit = async event => {
+  event.preventDefault(); if (gitBusy || busy) return;
+  let candidate;
+  try {
+    const config = normalizeConfig({ owner: $('git-owner').value, repo: $('git-repo').value, branch: $('git-branch').value, folder: $('git-folder').value, includeFonts: $('git-fonts').checked });
+    candidate = new GitHubProject(config, $('git-token').value);
+    $('git-token').value = ''; setGitBusy(true); gitNotice('Đang kiểm tra quyền truy cập repo private…');
+    await candidate.assertPrivate();
+    gitClient?.close(); gitClient = candidate; gitConfig = config;
+    if (gitBase?.configKey !== configKey(config)) gitBase = null;
+    $('github-state').textContent = 'GitHub · Đã kết nối';
+    gitNotice('Đã kết nối. Mở báo cáo từ GitHub hoặc lưu bản đang soạn vào thư mục chưa có báo cáo.'); scheduleSave();
+  } catch (error) { candidate?.close(); showGitError(error.message); }
+  finally { $('git-token').value = ''; setGitBusy(false); }
+};
+$('git-disconnect').onclick = () => { gitClient?.close(); gitClient = null; $('git-token').value = ''; $('github-state').textContent = 'GitHub · Chưa kết nối'; gitNotice('Đã quên token của phiên. Bản thảo vẫn lưu trên máy.'); setBusy(busy); };
+$('git-pull').onclick = async () => {
+  if (gitBusy || busy || !gitClient) return;
+  flushEditor();
+  if (!confirm('Mở bản GitHub sẽ thay bản đang soạn trên trình duyệt. Hãy Xuất ZIP trước nếu cần giữ các sửa đổi trên máy. Tiếp tục?')) return;
+  try {
+    setGitBusy(true); gitNotice('Đang tải báo cáo từ repo private…');
+    const snapshot = await gitClient.read();
+    projectFromSnapshot(snapshot); // Validate before replacing any local data.
+    await acceptGitSnapshot(snapshot); gitNotice('Đã mở bản GitHub. Bạn có thể sửa, biên dịch và lưu lại.');
+    $('git-dialog').close();
+  } catch (error) { showGitError(error.message); }
+  finally { setGitBusy(false); }
+};
+$('git-save').onclick = async () => {
+  if (gitBusy || busy || !gitClient) return;
+  flushEditor();
+  try {
+    setGitBusy(true); gitNotice('Đang kiểm tra thay đổi và lưu lên GitHub…');
+    const snapshot = await gitClient.save(new Map([...files].map(([p,b]) => [p,b.slice()])), { main, engine }, gitBase, $('git-commit-message').value);
+    await acceptGitSnapshot(snapshot);
+    const message = snapshot.changed ? `Đã lưu lên GitHub · ${snapshot.head.slice(0, 7)}` : 'Đã đồng bộ; không có thay đổi cần commit.';
+    gitNotice(message); showToast(message);
+  } catch (error) { showGitError(error.message); if (!$('git-dialog').open) $('git-dialog').showModal(); }
+  finally { setGitBusy(false); }
+};
+
+async function start() {
+  try { database = await openDatabase(); const saved = await dbRead(); if (saved?.files?.length) { const restored = new Map(saved.files.map(([path, bytes]) => [safePath(path), new Uint8Array(bytes)])); if (restored.size > 300 || totalSize(restored) > MAX_TOTAL) throw Error('Bản thảo đã lưu vượt giới hạn.'); files = restored; main = saved.main && files.has(saved.main) ? saved.main : [...files.keys()].find(p => /\.tex$/i.test(p)); active = saved.active && files.has(saved.active) ? saved.active : main; engine = ['xelatex', 'pdflatex', 'lualatex'].includes(saved.engine) ? saved.engine : 'xelatex'; $('engine').value = engine; } } catch (error) { showToast(`Chưa khôi phục được lưu trữ: ${error.message}`); }
+  await openFile(active); $('save-status').textContent = 'Đã lưu trên máy';
+  try { const saved = await dbRead(); if (saved?.gitConfig) gitConfig = normalizeConfig(saved.gitConfig); if (saved?.gitBase?.configKey === configKey(gitConfig) && saved.gitBase.index && typeof saved.gitBase.head === 'string') gitBase = saved.gitBase; } catch { gitBase = null; }
+  fillGitForm(); setBusy(false);
+  ensureServiceWorker().catch(error => { status('Chưa sẵn sàng biên dịch', 'error'); showToast(error.message); });
+}
+start();

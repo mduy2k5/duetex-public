@@ -1,0 +1,64 @@
+{
+  "version": "duetex-engine-2026-12-04-v1",
+  "source": "https://texlyre.org/core/busytex/",
+  "files": {
+    "busytex.wasm": {
+      "size": 32507525,
+      "sha256": "8d1988fc58cd1611c3cbd6bd986c3e607e5ff44f1d94252207ff7aae4cee72e0",
+      "chunks": [
+        {
+          "path": "busytex.wasm.000.part",
+          "size": 16777216,
+          "sha256": "76328daa384a366afbc7aaa47a975ae75d2c94ca0f766ee5abb13270bac7f31e"
+        },
+        {
+          "path": "busytex.wasm.001.part",
+          "size": 15730309,
+          "sha256": "0fee9a88802c1e05dd638bfc72ebf32d47e14825ae56af3931b83c6ca1a2b38b"
+        }
+      ]
+    },
+    "texlive-basic.data": {
+      "size": 92785062,
+      "sha256": "ccb35d98d77cbaf988e1481f8538709f72166196785cf6b8785eabe6c8fb2993",
+      "chunks": [
+        {
+          "path": "texlive-basic.data.000.part",
+          "size": 16777216,
+          "sha256": "6928029c8fcc73b5644a894f69d577bb61839fdbff95d115b21a63384424d37f"
+        },
+        {
+          "path": "texlive-basic.data.001.part",
+          "size": 16777216,
+          "sha256": "b591e7360e5cdcacf7c869da8f5bbcafd9b455016b3c771a40fabd673ff8299e"
+        },
+        {
+          "path": "texlive-basic.data.002.part",
+          "size": 16777216,
+          "sha256": "33eb1eaa249aa472550993b836fc01bcae150c75ff67b095434fcaf7184c7ca7"
+        },
+        {
+          "path": "texlive-basic.data.003.part",
+          "size": 16777216,
+          "sha256": "feb1c17d92cf2e3996a9b80e264eea4af6c03c2a7ec90c6030f57ccd49e8f825"
+        },
+        {
+          "path": "texlive-basic.data.004.part",
+          "size": 16777216,
+          "sha256": "7035b3959585d7824f3cb72c8e58d41f3b065b043388d927412b9508c363046e"
+        },
+        {
+          "path": "texlive-basic.data.005.part",
+          "size": 8898982,
+          "sha256": "5163f94d94ab04402612c0956db4e8ce656fb53864c712c63f1c2128df2c6c51"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "busytex.js": "875b87795162cb26b15bd93cffa2e8739bcb900d623ab904029b39402508a1a4",
+    "busytex_pipeline.js": "60dd3820d4ce38423d53ce618f3554f8bedcbf0f340e4e2a55739fc87c4f827d",
+    "busytex_biber.js": "e1a3ff55a120e392d3a7ef27f1bff1978c7a9d5978999296e39e1cfeac01d923",
+    "texlive-basic.js": "d4abc2e93a1ae33099107c6ad8a61813978cd44036a95697db2f2365a393c283"
+  }
+}

@@ -1,0 +1,7 @@
+/node_modules/
+/dist/
+/vendor/busytex/*.part
+/outputs/
+.env*
+*.pem
+.DS_Store

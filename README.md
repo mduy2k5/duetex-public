@@ -1,0 +1,62 @@
+# DueTeX
+
+Viết LaTeX, biên dịch PDF bằng BusyTeX WebAssembly trong trình duyệt và lưu tài liệu trong repo GitHub private. Web được host công khai bằng GitHub Pages; dữ liệu báo cáo được tải bằng token của từng người.
+
+- Web: https://mduy2k5.github.io/duetex-public/
+- Mã web: https://github.com/mduy2k5/duetex-public
+- Repo báo cáo mặc định: `mduy2k5/duetex-private`, nhánh `main`, thư mục `reports/latex_20261203/`.
+
+## Mở và lưu báo cáo
+
+1. Mở web, chọn **GitHub · Chưa kết nối** ở cuối cột tệp.
+2. Nhập token, chọn **Kết nối**, rồi **Mở bản GitHub**. Xuất ZIP nếu muốn giữ bản hiện tại trước khi mở.
+3. Nhập font từ máy nếu báo cáo dùng font riêng. Giữ `main.tex` là tệp chính, chọn XeLaTeX.
+4. Sửa nội dung và bấm **Biên dịch**. Bản thảo tự lưu bằng IndexedDB trên trình duyệt.
+5. Bấm **Lưu lên GitHub** để tạo một commit cho các tệp thay đổi. Người còn lại mở bản GitHub để nhận bản mới.
+
+Token chỉ giữ trong RAM của phiên, gửi trực tiếp tới `https://api.github.com` qua Authorization header. Không lưu token vào localStorage, IndexedDB, URL, mã nguồn hoặc hosting. Tải lại trang cần kết nối lại. Không dùng token của người khác, không chia sẻ token trong chat hoặc đưa token vào repo.
+
+Tạo **fine-grained PAT** với resource owner phù hợp, chỉ chọn repo báo cáo, quyền **Contents: Read and write**, đặt hạn sử dụng. Không cần quyền Actions/Workflows cho thao tác lưu báo cáo. Xem [hướng dẫn token chính thức](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
+
+**Hai người dùng repo cá nhân:** mời người thứ hai làm collaborator để họ có quyền repo. Fine-grained PAT hiện có giới hạn với outside/repository collaborators. Các lựa chọn: repo thuộc organization có cả hai là member để dùng PAT giới hạn repo; hoặc collaborator dùng Git/Git Credential Manager để clone/commit/push. Classic PAT với scope `repo` là lựa chọn khác cho web nhưng có phạm vi rộng hơn; cân nhắc trước khi chọn. Ứng dụng chấp nhận token hợp lệ với quyền cần thiết, không tạo hoặc lưu token thay bạn.
+
+## Cách lưu và xử lý xung đột
+
+- REST Git Database API tạo blob → tree dựa trên cây remote hiện tại → một commit → cập nhật nhánh với `force: false`.
+- Giữ snapshot hash của lần đồng bộ làm base, cùng bản thảo trong IndexedDB. Thay đổi khác tệp được gộp tự động.
+- Cùng một tệp bị sửa ở hai phía, hoặc một phía xóa và phía kia sửa, sẽ dừng với danh sách xung đột. Không tự chọn ghi đè. Xuất ZIP để giữ bản local, mở bản GitHub để đối chiếu rồi sửa/tái nhập phần cần giữ.
+- Nếu remote đổi ngay trước cập nhật nhánh, GitHub từ chối non-fast-forward. Bấm lưu lại để đọc remote và kiểm tra xung đột; không force push.
+- Tệp ngoài thư mục báo cáo và tệp không thuộc phạm vi quản lý được giữ nguyên.
+- Đây là đồng bộ theo commit, chưa phải cộng tác từng phím/con trỏ như Overleaf. Với báo cáo một `main.tex` lớn, hai người sửa lệch giờ hoặc chia chương thành các tệp sẽ thuận tiện hơn.
+
+Font mặc định chỉ giữ trên máy; người dùng mỗi máy nhập font một lần. Có tùy chọn **Đồng bộ font** khi kết nối, dành cho font bạn được quyền lưu/chia sẻ trong repo private. Không đóng gói font Windows vào repo public hay artifact Pages.
+
+## Chạy local và build
+
+Node.js 24+:
+
+```sh
+npm ci
+npm run prepare:engine
+npm test
+npm run build
+npm run dev
+```
+
+`prepare:engine` tải WASM/data từ TeXlyre, kiểm SHA-256 đã pin và chia chunk tối đa 16 MiB. Các chunk không commit vào Git; GitHub Actions lấy chúng khi build. Nếu upstream đổi asset, build dừng để rà soát bản engine thay vì lặng lẽ trộn phiên bản. Tổng static output khoảng 127 MiB, dưới giới hạn site 1 GB hiện tại của Pages. Lần đầu người dùng tải khoảng 120 MiB bộ TeX, sau đó cache.
+
+`.github/workflows/pages.yml` tự kiểm tra, build và deploy sau mỗi push `main`. Trong repo public chọn **Settings → Pages → Source: GitHub Actions**. Không cấp repo public quyền đọc repo báo cáo, không thêm PAT báo cáo vào workflow. Build public không đọc repo private.
+
+Mọi đường dẫn app/worker/PDF/cache đều tính từ vị trí ứng dụng, hỗ trợ project Pages `/duetex-public/`, domain gốc hoặc custom domain. IndexedDB và cache app có namespace theo đường dẫn ứng dụng.
+
+## Phạm vi và riêng tư
+
+XeLaTeX/pdfLaTeX/LuaLaTeX, BibTeX, nhiều tệp, font riêng, nhập/xuất ZIP, PDF.js, lưu local, mở/lưu GitHub private. Chưa có Biber và chưa có sửa đồng thời thời gian thực. Giới hạn đồng bộ 300 tệp, 20 MiB/tệp, 150 MiB tổng. Repo cần có ít nhất một commit/nhánh trước khi web kết nối.
+
+Gói TeX còn thiếu được lấy từ `texlive2026.texlyre.org`; máy chủ đó nhận tên tệp cần tải và metadata kết nối, không nhận nội dung để biên dịch. GitHub nhận các tệp bạn mở/lưu theo thiết kế. Service Worker không intercept/cache GitHub API hoặc Authorization header. Public hosting cung cấp mã ứng dụng; bất kỳ script chạy cùng origin khi token đang mở đều có thể đọc dữ liệu trong phiên, vì vậy cần giữ quyền ghi repo web cho người tin cậy.
+
+Kiểm tra tự động gồm merge khác tệp, xung đột cùng tệp/xóa, race khi cập nhật nhánh, mất xác nhận thành công rồi thử lại, bảo vệ repo public, binary/Unicode, path traversal, scope Service Worker và từ chối chunk sai checksum. Bộ engine đã kiểm chứng riêng với báo cáo 80 trang; xem `BROWSER_DEMO.md` về cách đo và giới hạn browser QA.
+
+## Giấy phép
+
+AGPL-3.0 cho demo và glue BusyTeX/TeXlyre. Source ZIP được cung cấp trên web; repo upstream/build và các giấy phép thư viện nằm trong `vendor/busytex/SOURCE_README.md`, `vendor/busytex/LICENSE`, `app.js.LEGAL.txt`. PDF.js Apache-2.0; CodeMirror/fflate MIT. Các tài liệu và font riêng của người dùng không thuộc repo mã web.
