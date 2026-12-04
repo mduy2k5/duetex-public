@@ -19,7 +19,7 @@ Mở URL loopback được in ra (mặc định http://localhost:4174). Khi lấ
 
 - XeLaTeX mặc định; có pdfLaTeX, LuaLaTeX, BibTeX theo pipeline upstream.
 - Nhập nhiều tệp hoặc ZIP với cây thư mục; nhập font vào `fonts/`; tạo tệp, sửa, lưu trên máy, xuất ZIP.
-- Xem một trang PDF mỗi lần, chuyển trang, zoom, tải PDF và log.
+- Xem PDF bằng cuộn liên tục qua các trang; chỉ vẽ các trang gần vị trí đang xem để giảm bộ nhớ. Số trang cập nhật khi cuộn, có nhập số để nhảy trang, zoom và tải PDF/log. Giữ vị trí xem khi zoom hoặc biên dịch lại.
 - Nút hủy dừng Web Worker; giới hạn 5 phút khởi tạo, 10 phút biên dịch.
 - Bản GitHub Pages có mở/lưu GitHub private theo commit, gộp sửa đổi khác tệp và dừng khi có xung đột cùng tệp. Chưa có sửa chung từng phím hoặc Biber. Xem README để kết nối repo, quyền token và cách deploy Pages.
 - Không đưa tài liệu cá nhân vào bản build, engine hoặc source ZIP. Tài liệu nhập từ UI chỉ nằm trong RAM/IndexedDB của trình duyệt.

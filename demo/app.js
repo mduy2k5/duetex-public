@@ -10,7 +10,8 @@ import * as pdfjs from 'pdfjs-dist';
 import { GitHubProject, configKey, normalizeConfig, parseRepoUrl, projectFromSnapshot } from './github-sync.js';
 import { draftRecord, checkpointRecord } from './draft-storage.js';
 import { ReportSync, prepareSyncSession, describeChanges, initialLocalFiles } from './report-sync.js';
-import { cancelPdfRender, replacePdfDocument } from './pdf-preview.js';
+import { replacePdfDocument } from './pdf-preview.js';
+import { ContinuousPdfPreview } from './pdf-scroll.js';
 import { versionedAssetName } from './asset-version.js';
 const APP_VERSION = __APP_VERSION__;
 const BASE = new URL('./', import.meta.url);
@@ -101,8 +102,6 @@ let log = '';
 let pdfBytes = null;
 let pdfDocument = null;
 let pageNumber = 1;
-let rendering = null;
-let renderSequence = 0;
 let blobPreviewUrl;
 let fontPreview;
 let saveTimer;
@@ -354,20 +353,18 @@ async function compile() {
       const message = result.log?.split('\n').find(line => /^!|^.*(?:Error:|Fatal error)/.test(line)) || `Bộ TeX trả mã lỗi ${result.exitCode}. Mở nhật ký để xem chi tiết.`;
       throw Error(message);
     }
+    const position = pdfPreview.position;
     const nextDocument = await replacePdfDocument(pdfjs.getDocument, { data: result.pdf.slice(), standardFontDataUrl: asset('pdf-fonts/'), wasmUrl: asset('pdf-wasm/'), isEvalSupported: false, useSystemFonts: false }, pdfDocument, async () => {
       if (id !== sequence) throw Error('Đã hủy cập nhật PDF.');
-      renderSequence++;
-      pdfDocument = null;
-      $('previous-page').disabled = true; $('next-page').disabled = true;
-      const pending = rendering; rendering = null;
-      await cancelPdfRender(pending);
+      $('previous-page').disabled = true; $('next-page').disabled = true; $('page-number').disabled = true;
+      await pdfPreview.clear(); pdfDocument = null;
     });
     if (id !== sequence) { await nextDocument.loadingTask.destroy(); return; }
     pdfDocument = nextDocument;
     pdfBytes = result.pdf.slice();
-    compiledRevision = revision; pageNumber = 1;
-    $('empty-preview').hidden = true; $('pdf-page').hidden = false; $('download-pdf').disabled = false;
-    await renderPage();
+    compiledRevision = revision;
+    $('empty-preview').hidden = true; $('pdf-pages').hidden = false; $('download-pdf').disabled = false;
+    await pdfPreview.setDocument(pdfDocument, position);
     const seconds = (result.duration / 1000).toFixed(2);
     lastMetrics = { ...lastMetrics, compileMs: Math.round(result.duration), pages: pdfDocument.numPages, bytes: pdfBytes.length, warm: wasReady };
     $('timing').textContent = `${pdfDocument.numPages} trang · ${seconds} s · ${humanSize(pdfBytes.length)}`;
@@ -382,36 +379,17 @@ async function compile() {
     if (!workerReady) resetWorker(error.message);
   } finally { if (id === sequence) { clearTimeout(timeoutId); clearInterval(ticker); setBusy(false); } }
 }
-async function renderPage() {
-  const document = pdfDocument;
-  if (!document) return;
-  const id = ++renderSequence;
-  const requestedPage = pageNumber;
-  const current = () => id === renderSequence && document === pdfDocument;
-  const pending = rendering; rendering = null;
-  try {
-    await cancelPdfRender(pending);
-    if (!current()) return;
-    const page = await document.getPage(requestedPage);
-    if (!current()) return;
-    const normal = page.getViewport({ scale: 1 });
-    const scale = $('zoom').value === 'fit' ? Math.min(1.5, Math.max(.25, ($('pdf-scroll').clientWidth - 50) / normal.width)) : Number($('zoom').value);
-    const viewport = page.getViewport({ scale });
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const canvas = $('pdf-canvas'); canvas.width = Math.floor(viewport.width * dpr); canvas.height = Math.floor(viewport.height * dpr);
-    canvas.style.width = `${viewport.width}px`; canvas.style.height = `${viewport.height}px`; canvas.setAttribute('aria-label', `Trang ${requestedPage} trên ${document.numPages}`);
-    const task = page.render({ canvasContext: canvas.getContext('2d'), canvas, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
-    rendering = task;
-    try { await task.promise; }
-    catch (error) { if (error.name !== 'RenderingCancelledException') throw error; }
-    finally { if (rendering === task) rendering = null; }
-    if (!current()) return;
-    const text = await page.getTextContent();
-    if (!current()) return;
-    $('pdf-text').textContent = text.items.map(item => item.str || '').join(' ');
-    $('page-label').textContent = `${requestedPage} / ${document.numPages}`; $('previous-page').disabled = requestedPage <= 1; $('next-page').disabled = requestedPage >= document.numPages;
-  } catch (error) { if (current()) throw error; }
-}
+const pdfPreview = new ContinuousPdfPreview({
+  scroll: $('pdf-scroll'), pages: $('pdf-pages'), getZoom: () => $('zoom').value,
+  onPageChange(number, total) {
+    pageNumber = number;
+    if (document.activeElement !== $('page-number')) $('page-number').value = number;
+    $('page-number').max = total; $('page-number').disabled = false;
+    $('page-label').textContent = `/ ${total}`;
+    $('previous-page').disabled = number <= 1; $('next-page').disabled = number >= total;
+  },
+  onError: error => showToast(`Không hiển thị được trang PDF: ${error.message}`),
+});
 
 $('compile').onclick = compile;
 $('cancel').onclick = () => { sequence++; resetWorker('Người dùng đã hủy.'); setBusy(false); status('Đã hủy · bản thảo vẫn được giữ trên máy'); showToast('Đã dừng worker. Lần sau sẽ dùng lại bộ TeX đã cache.'); };
@@ -423,9 +401,11 @@ $('export-project').onclick = () => { flushEditor(); download('duetex-project.zi
 $('download-pdf').onclick = () => pdfBytes && download('document.pdf', pdfBytes, 'application/pdf');
 $('download-log').onclick = () => download('compile.log', log, 'text/plain;charset=utf-8');
 $('toggle-logs').onclick = () => logsVisible($('logs-panel').hidden); $('close-logs').onclick = () => logsVisible(false);
-$('previous-page').onclick = () => { if (pageNumber > 1) { pageNumber--; renderPage().catch(e => showToast(e.message)); } };
-$('next-page').onclick = () => { if (pdfDocument && pageNumber < pdfDocument.numPages) { pageNumber++; renderPage().catch(e => showToast(e.message)); } };
-$('zoom').onchange = () => renderPage().catch(e => showToast(e.message));
+$('previous-page').onclick = () => pdfPreview.goTo(pageNumber - 1);
+$('next-page').onclick = () => pdfPreview.goTo(pageNumber + 1);
+$('page-number').onchange = () => pdfPreview.goTo($('page-number').value);
+$('page-number').onkeydown = event => { if (event.key === 'Enter') { pdfPreview.goTo(event.target.value); event.target.blur(); } };
+$('zoom').onchange = () => pdfPreview.relayout(true);
 $('engine').onchange = event => { engine = event.target.value; stale(); };
 $('main-file').onchange = event => { main = event.target.value; stale(); openFile(main); };
 $('new-file').onclick = () => { $('file-dialog').showModal(); $('new-file-name').focus(); };
@@ -453,7 +433,7 @@ if ($('dismiss-update')) $('dismiss-update').onclick = () => { $('update-banner'
 let lastUpdateCheck = 0;
 window.addEventListener('focus', () => { if (swRegistration && Date.now() - lastUpdateCheck > 60000) { lastUpdateCheck = Date.now(); swRegistration.update().catch(() => {}); } });
 window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); compile(); } });
-window.addEventListener('resize', () => { if (pdfDocument) renderPage().catch(() => {}); });
+window.addEventListener('resize', () => pdfPreview.relayout());
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushEditor(); save(); } });
 window.addEventListener('beforeunload', () => { worker?.terminate(); reportSync?.stop(); gitClient?.close(); });
 
