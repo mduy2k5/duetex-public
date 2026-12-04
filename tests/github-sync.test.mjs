@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { GitHubProject, ConflictError, blobSha, toBase64, fromBase64, configKey, mergeIndices, normalizeConfig, parseRepoUrl, projectFromSnapshot } from '../demo/github-sync.js';
 import { draftRecord } from '../demo/draft-storage.js';
-import {enc, config, rootPath, fixture} from './fake-github.mjs';
+import {enc, config, rootPath, fixture, FakeGitHub} from './fake-github.mjs';
 
 test('repo URL accepts HTTPS repository links and refuses credentials or other hosts', () => {
   assert.deepEqual(parseRepoUrl(' https://github.com/writer/private.git/ '), { owner: 'writer', repo: 'private' });
@@ -28,6 +28,78 @@ test('Git hashes and binary base64 preserve Unicode and font/PDF bytes', async (
 test('reject path escape, protected directories and token/header injection', () => {
   for (const folder of ['../secret', '/secret', 'a/../b', 'C:/secret', '.git/config', '.github/workflows', 'a\\b']) assert.throws(() => normalizeConfig({ ...config, folder }));
   assert.throws(() => new GitHubProject(config, 'bad\ntoken'));
+});
+
+test('blank folder discovers a single existing report without writing or changing its checkpoint scope', async () => {
+  const { server, client: original } = await fixture(new Map([['main.tex', enc('existing report')], ['.duetex.json', enc('{"main":"main.tex","engine":"xelatex"}')]]));
+  const existing = await original.read();
+  const client = new GitHubProject({ ...config, folder: '' }, 'fake-session-token', server.request);
+  try {
+    assert.equal(await client.resolveFolder(), config.folder);
+    const snapshot = await client.read();
+    assert.equal(snapshot.configKey, existing.configKey);
+    assert.equal(projectFromSnapshot(snapshot).main, 'main.tex');
+    assert.equal((await client.restoreCheckpoint(existing, snapshot)).head, existing.head);
+    assert.equal(server.calls.some(call => call.method !== 'GET'), false);
+  } finally { original.close(); client.close(); }
+});
+
+test('blank folder finds a single main.tex without metadata and refuses to guess between reports', async () => {
+  const { server, client: original } = await fixture(new Map([['main.tex', enc('report')]]));
+  const client = new GitHubProject({ ...config, folder: '' }, 'fake-session-token', server.request);
+  assert.equal(await client.resolveFolder(), config.folder); client.close();
+  const files = new Map(server.commits.get(server.head).files); files.set('other/main.tex', enc('another report')); await server.advance(files);
+  const ambiguous = new GitHubProject({ ...config, folder: '' }, 'fake-session-token', server.request);
+  try {
+    await assert.rejects(ambiguous.resolveFolder(), /nhiều báo cáo/);
+    assert.equal(ambiguous.config.folder, '');
+    await assert.rejects(ambiguous.resolveFolder({ chooseFolder: async () => null }), /hủy chọn/);
+    await assert.rejects(ambiguous.resolveFolder({ chooseFolder: async () => 'not-in-this-repo' }), /không nằm trong danh sách/);
+    assert.equal(ambiguous.config.folder, '');
+    let choices;
+    assert.equal(await ambiguous.resolveFolder({ chooseFolder: async folders => { choices = folders; return folders[0]; } }), 'other');
+    assert.deepEqual(choices, ['other', config.folder]);
+    assert.equal(new TextDecoder().decode((await ambiguous.read()).files.get('main.tex')), 'another report');
+    assert.equal(server.calls.some(call => call.method !== 'GET'), false);
+    assert.equal(await original.resolveFolder(), config.folder);
+  } finally { original.close(); ambiguous.close(); }
+});
+
+test('root project reads, saves, deletes and lists history without leading slashes or changing protected files', async () => {
+  const server = new FakeGitHub();
+  await server.advance(new Map([['main.tex', enc('root report')], ['chapter.tex', enc('old chapter')], ['.github/README.md', enc('keep protected')], ['tool.js', enc('keep untracked')]]));
+  const client = new GitHubProject({ ...config, folder: '' }, 'fake-session-token', server.request);
+  try {
+    assert.equal(await client.resolveFolder(), '');
+    const base = await client.read();
+    assert.equal(projectFromSnapshot(base).main, 'main.tex');
+    assert.equal(base.files.has('.github/README.md'), false);
+    const local = new Map(base.files); local.set('main.tex', enc('updated root report')); local.delete('chapter.tex');
+    const saved = await client.save(local, { main: 'main.tex', engine: 'xelatex' }, base);
+    assert.equal(saved.changed, true);
+    const files = server.commits.get(server.head).files;
+    assert.equal(new TextDecoder().decode(files.get('main.tex')), 'updated root report');
+    assert.equal(files.has('chapter.tex'), false);
+    assert.equal(files.has('.duetex.json'), true);
+    assert.equal(new TextDecoder().decode(files.get('.github/README.md')), 'keep protected');
+    assert.equal(new TextDecoder().decode(files.get('tool.js')), 'keep untracked');
+    assert.ok(server.calls.filter(c => c.route === '/git/trees' && c.method === 'POST').every(c => c.body.tree.every(e => !e.path.startsWith('/'))));
+    assert.equal((await client.history())[0].sha, saved.head);
+    assert.equal(projectFromSnapshot(await client.read()).main, 'main.tex');
+  } finally { client.close(); }
+});
+
+test('repo without a report defaults to root and can create its first report without a folder', async () => {
+  const server = new FakeGitHub(); await server.advance(new Map([['README.md', enc('keep readme')]]));
+  const client = new GitHubProject({ owner: config.owner, repo: config.repo }, 'fake-session-token', server.request);
+  try {
+    assert.equal(await client.resolveFolder(), '');
+    const base = await client.read();
+    const local = new Map(base.files); local.set('main.tex', enc('new root report'));
+    await client.save(local, { main: 'main.tex', engine: 'xelatex' }, base);
+    assert.equal(new TextDecoder().decode(server.commits.get(server.head).files.get('README.md')), 'keep readme');
+    assert.equal(projectFromSnapshot(await client.read()).main, 'main.tex');
+  } finally { client.close(); }
 });
 test('file-level merge keeps independent changes and detects edit/delete conflicts', () => {
   assert.deepEqual(mergeIndices({ a: '0', b: '0' }, { a: '1', b: '0' }, { a: '0', b: '2' }), { a: { sha: '1', source: 'local' }, b: { sha: '2', source: 'remote' } });

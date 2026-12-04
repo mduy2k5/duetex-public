@@ -467,10 +467,27 @@ function showGitError(message) { $('git-message').textContent = message; $('git-
 function gitNotice(message) { $('git-message').textContent = message; $('git-message').className = 'git-message'; }
 function fillGitForm() {
   $('git-url').value = gitConfig.owner ? `https://github.com/${gitConfig.owner}/${gitConfig.repo}` : '';
-  for (const key of ['branch', 'folder']) $(`git-${key}`).value = gitConfig[key];
+  $('git-branch').value = gitConfig.branch;
+  // Keep an automatic discovery out of the optional user override. Otherwise
+  // reconnecting to a different URL could silently reuse the old folder.
+  if (!gitConfig.owner) $('git-folder').value = '';
   $('git-fonts').checked = gitConfig.includeFonts;
 }
 function readLocalProject() { flushEditor(); return { files: new Map([...files].map(([p,b]) => [p,b.slice()])), metadata: { main, engine } }; }
+function chooseGitFolder(folders) {
+  const panel = $('git-project-choice'), select = $('git-project-select'), dialog = $('git-dialog');
+  if (!dialog.open) return Promise.resolve(null);
+  select.replaceChildren();
+  for (const folder of folders) { const option = document.createElement('option'); option.value = folder; option.textContent = folder; select.append(option); }
+  panel.hidden = false; gitNotice('Chọn một báo cáo trong danh sách để tiếp tục kết nối.'); select.focus();
+  return new Promise(resolve => {
+    const finish = folder => { panel.hidden = true; dialog.removeEventListener('close', cancel); $('git-project-use').onclick = null; $('git-project-cancel').onclick = null; resolve(folder); };
+    const cancel = () => finish(null);
+    $('git-project-use').onclick = () => finish(select.value);
+    $('git-project-cancel').onclick = cancel;
+    dialog.addEventListener('close', cancel, { once: true });
+  });
+}
 function sameBytes(a, b) { return !!a && !!b && a.length === b.length && a.every((byte, i) => byte === b[i]); }
 function resetSyncLink() { syncCheckpoint = null; pendingRemote = null; reportSync?.resetBase(); $('sync-initial-choice').hidden = true; }
 function timeLabel(value) {
@@ -492,7 +509,7 @@ async function acceptGitSnapshot(snapshot) {
     try { stale(); if (keepActive) renderTree(); else { active = files.has(active) ? active : main; await openFile(active); } }
     finally { applyingSync = false; }
   }
-  $('project-title').textContent = `${gitConfig.repo} / ${gitConfig.folder}`;
+  $('project-title').textContent = gitConfig.folder ? `${gitConfig.repo} / ${gitConfig.folder}` : gitConfig.repo;
   if (changed && !files.has('fonts/times.ttf') && new TextDecoder().decode(files.get(main)).includes('Path=fonts/')) showToast('Báo cáo dùng font riêng. Nhập các tệp font trên máy này trước khi biên dịch.');
 }
 async function storeCheckpoint(value) {
@@ -529,7 +546,7 @@ function showInitialChoice(prepared) {
 }
 async function prepareLinkedDraft() {
   const prepared = await prepareSyncSession(gitClient, readLocalProject(), syncCheckpoint);
-  $('sync-destination').textContent = `${gitConfig.owner}/${gitConfig.repo} · ${gitConfig.branch} · ${gitConfig.folder}`;
+  $('sync-destination').textContent = `${gitConfig.owner}/${gitConfig.repo} · ${gitConfig.branch} · ${gitConfig.folder || 'Thư mục gốc'}`;
   if (prepared.base) {
     pendingRemote = null; $('sync-initial-choice').hidden = true;
     reportSync.setBase(prepared.base); await storeCheckpoint(prepared.base);
@@ -567,8 +584,9 @@ $('git-form').onsubmit = async event => {
     const config = normalizeConfig({ ...parseRepoUrl($('git-url').value), branch: $('git-branch').value, folder: $('git-folder').value, includeFonts: $('git-fonts').checked });
     candidate = new GitHubProject(config, $('git-token').value);
     $('git-token').value = ''; setGitBusy(true); gitNotice('Đang kết nối và kiểm tra bản mới nhất…');
-    await candidate.assertPrivate();
-    reportSync?.stop(); gitClient?.close(); gitClient = candidate; gitConfig = config; historyHead = null;
+    await candidate.resolveFolder({ chooseFolder: chooseGitFolder });
+    reportSync?.stop(); gitClient?.close(); gitClient = candidate; gitConfig = { ...candidate.config }; historyHead = null;
+    fillGitForm();
     reportSync = createReportSync(candidate);
     await prepareLinkedDraft();
   } catch (error) { if (candidate !== gitClient) candidate?.close(); showGitError(error.message); }

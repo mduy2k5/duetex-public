@@ -38,7 +38,7 @@ test('checkpoint mismatch or a different folder cannot become an overwrite base'
     assert.equal(await t.client.restoreCheckpoint({ ...t.checkpoint, head: 'f'.repeat(40) }, t.baseline), null);
     const other = new GitHubProject({ ...config, folder: 'other-folder' }, 'fake-session-token', t.server.request);
     assert.equal(await other.restoreCheckpoint(t.checkpoint), null); other.close();
-    assert.throws(() => normalizeConfig({ ...config, folder: '' }));
+    assert.equal(normalizeConfig({ ...config, folder: '' }).folder, '');
   } finally { t.manager.stop(); t.client.close(); }
 });
 test('reconnect validates the old base even when the remote has newer commits', async () => {

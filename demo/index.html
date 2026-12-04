@@ -53,11 +53,12 @@
     <p>Nhập URL repo private và access token có quyền <strong>Contents: Read and write</strong>. URL và token chỉ giữ trong phiên, quên khi tải lại hoặc ngắt kết nối. Token chỉ gửi trực tiếp đến GitHub.</p>
     <form id="git-form" autocomplete="off">
       <label>URL repo private<input id="git-url" type="url" required autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" /></label>
-      <div class="git-fields"><label>Nhánh<input id="git-branch" required spellcheck="false" /></label><label>Thư mục đích<input id="git-folder" required spellcheck="false" placeholder="reports/latex_20261203" /></label></div>
+      <details><summary>Tùy chọn nâng cao</summary><div class="git-fields"><label>Nhánh<input id="git-branch" spellcheck="false" placeholder="main" /></label><label>Thư mục (không bắt buộc)<input id="git-folder" spellcheck="false" placeholder="Để trống để tự tìm báo cáo" /></label></div><p class="muted">Tự tìm báo cáo trong repo; nếu chưa có, dùng thư mục gốc. Nếu có nhiều báo cáo, bạn sẽ chọn từ danh sách.</p></details>
       <label>GitHub token<input id="git-token" type="password" autocomplete="off" spellcheck="false" placeholder="Nhập token cho phiên làm việc" required /></label>
       <label class="checkbox-label"><input type="checkbox" id="git-fonts" /> Đồng bộ font vào repo private (mặc định giữ font trên máy)</label>
       <div class="dialog-actions"><button class="button quiet" id="git-disconnect" type="button" disabled>Ngắt kết nối</button><button class="button primary" id="git-connect" type="submit">Kết nối</button></div>
     </form>
+    <section id="git-project-choice" class="sync-choice" hidden><strong>Repo có nhiều báo cáo</strong><label>Chọn báo cáo<select id="git-project-select"></select></label><div class="dialog-actions"><button id="git-project-cancel" class="button quiet">Hủy</button><button id="git-project-use" class="button primary">Dùng báo cáo này</button></div></section>
     <div id="git-message" class="git-message" role="status">Chọn repo private chứa báo cáo để mở hoặc lưu.</div>
     <section class="sync-panel" aria-label="Đồng bộ báo cáo">
       <h3>Đồng bộ báo cáo</h3><p id="sync-destination" class="sync-destination">Chưa kết nối</p>

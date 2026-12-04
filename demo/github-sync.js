@@ -13,7 +13,7 @@ export function parseRepoUrl(value) {
   let parts;
   try { parts = url.pathname.replace(/\/$/, '').split('/').slice(1).map(decodeURIComponent); } catch { throw Error('URL repo không hợp lệ.'); }
   if (parts.length !== 2) throw Error('Nhập URL repo; chọn nhánh và thư mục trong các ô bên dưới.');
-  const config = normalizeConfig({ owner: parts[0], repo: parts[1].replace(/\.git$/, ''), folder: 'url-validation' });
+  const config = normalizeConfig({ owner: parts[0], repo: parts[1].replace(/\.git$/, '') });
   return { owner: config.owner, repo: config.repo };
 }
 
@@ -28,11 +28,11 @@ export function normalizeConfig(config) {
   if (!/^[\w-]+$/.test(owner || '') || !/^[\w.-]+$/.test(repo || '') || repo === '.' || repo === '..') throw Error('Nhập owner và tên repo GitHub hợp lệ.');
   safeRepoPath(branch);
   if (branch.includes('..') || branch.includes('@{') || /[ ~^?*\[\]]/.test(branch) || branch.endsWith('.lock')) throw Error('Tên nhánh không hợp lệ.');
-  const folder = safeRepoPath(config.folder?.trim().replace(/\/$/, ''));
+  const folder = safeRepoPath(config.folder?.trim().replace(/\/$/, '') ?? '', true);
   return { owner, repo, branch, folder, includeFonts: !!config.includeFonts };
 }
 export function configKey(config) { const c = normalizeConfig(config); return JSON.stringify([c.owner.toLowerCase(), c.repo.toLowerCase(), c.branch, c.folder, c.includeFonts]); }
-export function isTracked(path, config) { return (path === META || EXTENSIONS.test(path)) && (config.includeFonts || !FONT.test(path)); }
+export function isTracked(path, config) { return !/(^|\/)\.git(?:hub)?($|\/)/i.test(path) && (path === META || EXTENSIONS.test(path)) && (config.includeFonts || !FONT.test(path)); }
 export function equalIndices(a, b) { const keys = Object.keys(a); return keys.length === Object.keys(b).length && keys.every(path => a[path] === b[path]); }
 export async function blobSha(bytes) {
   const header = utf8.encode(`blob ${bytes.length}\0`);
@@ -118,6 +118,28 @@ export class GitHubProject {
     return ref.object.sha;
   }
   async read() { return this.#readCommit(await this.getHead(), true); }
+  async resolveFolder({ chooseFolder } = {}) {
+    if (this.config.folder) return this.config.folder;
+    const head = await this.getHead();
+    const commit = await this.api(`/git/commits/${head}`);
+    const listing = await this.api(`/git/trees/${commit.tree.sha}?recursive=1`);
+    if (listing.truncated) throw Error('Repo quá lớn để tự tìm báo cáo. Chọn thư mục trong Tùy chọn nâng cao.');
+    const paths = listing.tree.filter(e => e.type === 'blob' && (e.mode === '100644' || e.mode === '100755')).map(e => e.path).filter(path => { try { safeRepoPath(path); return true; } catch { return false; } });
+    const foldersFor = filename => paths.filter(path => path === filename || path.endsWith(`/${filename}`)).map(path => path === filename ? '' : path.slice(0, -(filename.length + 1)));
+    const marked = foldersFor(META);
+    const folders = marked.length ? marked : foldersFor('main.tex');
+    // A root project explicitly owns the repository; nested examples may have
+    // their own main.tex. Otherwise never guess between distinct projects.
+    let folder = folders.includes('') ? '' : folders[0] || '';
+    if (!folders.includes('') && folders.length > 1) {
+      if (!chooseFolder) throw Error(`Repo có nhiều báo cáo: ${folders.slice(0, 5).join(', ')}. Chọn báo cáo để kết nối.`);
+      folder = await chooseFolder([...folders].sort());
+      if (folder == null) throw Error('Đã hủy chọn báo cáo.');
+      if (!folders.includes(folder)) throw Error('Báo cáo được chọn không nằm trong danh sách của repo.');
+    }
+    this.config = { ...this.config, folder };
+    return folder;
+  }
   async readAt(head, { loadFiles = true } = {}) {
     await this.assertPrivate();
     return this.#readCommit(head, loadFiles);
@@ -127,7 +149,7 @@ export class GitHubProject {
     const commit = await this.api(`/git/commits/${head}`);
     const tree = commit.tree.sha;
     let folderTree = tree;
-    for (const folder of this.config.folder.split('/')) {
+    for (const folder of this.config.folder ? this.config.folder.split('/') : []) {
       const listing = await this.api(`/git/trees/${folderTree}`);
       if (listing.truncated) throw Error('Cây repo quá lớn; chọn thư mục báo cáo nhỏ hơn.');
       const found = listing.tree.find(e => e.path === folder);
@@ -171,7 +193,8 @@ export class GitHubProject {
   }
   async history() {
     await this.assertPrivate();
-    const query = new URLSearchParams({ sha: this.config.branch, path: this.config.folder, per_page: '10' });
+    const query = new URLSearchParams({ sha: this.config.branch, per_page: '10' });
+    if (this.config.folder) query.set('path', this.config.folder);
     const commits = await this.api(`/commits?${query}`);
     if (!Array.isArray(commits)) throw Error('GitHub trả lịch sử không hợp lệ.');
     return commits.filter(c => /^[a-f0-9]{40}$/.test(c.sha || '')).map(c => ({ sha: c.sha, message: String(c.commit?.message || '').split('\n')[0].slice(0, 200), date: c.commit?.committer?.date || c.commit?.author?.date || null, author: String(c.commit?.author?.name || '') }));
@@ -200,11 +223,12 @@ export class GitHubProject {
     for (const path of new Set([...Object.keys(remote.index), ...Object.keys(merged)])) {
       const choice = merged[path];
       if ((choice?.sha || null) === (remote.index[path] || null)) continue;
-      if (!choice) { changes.push({ path: `${this.config.folder}/${path}`, mode: '100644', type: 'blob', sha: null }); continue; }
+      const repoPath = this.config.folder ? `${this.config.folder}/${path}` : path;
+      if (!choice) { changes.push({ path: repoPath, mode: '100644', type: 'blob', sha: null }); continue; }
       const bytes = mergedFiles.get(path);
       const blob = await this.api('/git/blobs', 'POST', { content: toBase64(bytes), encoding: 'base64' });
       if (blob.sha !== choice.sha) throw Error('GitHub trả hash blob không khớp.');
-      changes.push({ path: `${this.config.folder}/${path}`, mode: '100644', type: 'blob', sha: blob.sha });
+      changes.push({ path: repoPath, mode: '100644', type: 'blob', sha: blob.sha });
     }
     if (!changes.length) return { ...remote, files: mergedFiles, changed: false };
     const tree = await this.api('/git/trees', 'POST', { base_tree: remote.tree, tree: changes });

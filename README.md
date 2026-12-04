@@ -4,12 +4,12 @@ Viết LaTeX, biên dịch PDF bằng BusyTeX WebAssembly trong trình duyệt v
 
 - Web: https://mduy2k5.github.io/duetex-public/latest.html
 - Mã web: https://github.com/mduy2k5/duetex-public
-- Báo cáo đã nhập: `mduy2k5/duetex-private`, nhánh `main`, thư mục `reports/latex_20261203/`. Mỗi lần kết nối cần nhập rõ thư mục đích; không tự rơi về thư mục cũ.
+- Báo cáo đã nhập: `mduy2k5/duetex-private`, nhánh `main`, thư mục `reports/latex_20261203/`. Kết nối bằng URL/token sẽ tự nhận diện thư mục báo cáo, không dùng thư mục cũ được ghi cứng.
 
 ## Mở và lưu báo cáo
 
 1. Mở web, chọn **GitHub · Chưa kết nối** ở cuối cột tệp.
-2. Nhập **URL repo private**, ví dụ `https://github.com/mduy2k5/duetex-private`, nhánh `main`, thư mục đích `reports/latex_20261203`, cùng access token. Chọn **Kết nối** để kiểm tra bản mới nhất và mốc đồng bộ.
+2. Nhập **URL repo private**, ví dụ `https://github.com/mduy2k5/duetex-private`, cùng access token. Chọn **Kết nối** để tự tìm báo cáo trên nhánh `main`, kiểm tra bản mới nhất và mốc đồng bộ. **Tùy chọn nâng cao** cho phép đổi nhánh/thư mục nhưng không bắt buộc. Nếu có một `.duetex.json` hoặc một `main.tex`, ứng dụng nhận diện thư mục đó; repo chưa có báo cáo dùng thư mục gốc. Nếu có nhiều báo cáo độc lập, chọn báo cáo từ danh sách hiện ra, không phải gõ đường dẫn. Repo vẫn cần có nhánh/commit trước khi kết nối.
 3. Khi đã có mốc hash hợp lệ, ứng dụng khôi phục mốc và có thể tiếp tục lưu ngay. Lần đầu nếu hai bản khác nhau, chọn **Mở bản GitHub mới nhất** hoặc **Lưu bản trên máy thành phiên bản mới**. Danh sách thay đổi được hiện trước khi chọn; tệp chỉ có trên GitHub được giữ trong lần lưu khởi tạo. Có một bản dự phòng local trước khi thay nội dung.
 4. Nhập font từ máy nếu báo cáo dùng font riêng. Giữ `main.tex` là tệp chính, chọn XeLaTeX.
 5. Sửa nội dung và bấm **Biên dịch**. Bản thảo tự lưu bằng IndexedDB trên trình duyệt.

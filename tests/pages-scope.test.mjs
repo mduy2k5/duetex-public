@@ -67,6 +67,7 @@ test('all fixed DOM ids exist; app and worker use relative/base-aware asset path
   const worker = await readFile(new URL('../demo/compile-worker.js', import.meta.url), 'utf8');
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
   assert.equal(ids.length, new Set(ids).size);
+  assert.doesNotMatch(html.match(/<input\b[^>]*id="git-folder"[^>]*>/)[0], /\brequired\b/);
   for (const match of app.matchAll(/\$\('([^']+)'\)/g)) assert.ok(ids.includes(match[1]), `Missing DOM id ${match[1]}`);
   assert.doesNotMatch(html, /(?:src|href)="\/(?!\/)/);
   assert.doesNotMatch(app, /(?:new Worker|register)\('\//);

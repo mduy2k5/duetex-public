@@ -48,7 +48,7 @@ export class FakeGitHub {
     if (route === '/git/ref/heads/main') return response({ object: { sha: this.head } });
     if (route.startsWith('/git/commits/') && options.method === 'GET') { const commit = this.commits.get(route.split('/').pop()); return commit ? response(commit) : response({}, 404); }
     if (route === '/commits') {
-      const prefix = url.searchParams.get('path') + '/'; const rows = []; let sha = this.head;
+      const prefix = url.searchParams.has('path') ? url.searchParams.get('path') + '/' : ''; const rows = []; let sha = this.head;
       while (sha && rows.length < 10) {
         const commit = this.commits.get(sha); const parent = this.commits.get(commit.parents[0]?.sha); const before = parent?.files || new Map();
         const changed = [...new Set([...commit.files.keys(), ...before.keys()])].some(path => path.startsWith(prefix) && (!commit.files.has(path) || !before.has(path) || Buffer.compare(commit.files.get(path), before.get(path)) !== 0));
