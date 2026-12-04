@@ -42,6 +42,7 @@ export function fromBase64(value) { return Uint8Array.from(atob(value.replace(/\
 export class ConflictError extends Error {
   constructor(paths) { super(`Có xung đột ở ${paths.join(', ')}. Bản trên máy vẫn được giữ. Xuất ZIP và đối chiếu với bản GitHub trước khi lưu lại.`); this.paths = paths; }
 }
+class GitHubResponseError extends Error {}
 
 // Merge whole files using the last common snapshot. A same-file edit on both
 // sides is deliberately returned as a conflict, including binary/delete cases.
@@ -62,27 +63,47 @@ export class GitHubProject {
   constructor(config, token, request = fetch) {
     this.config = normalizeConfig(config);
     if (!token?.trim() || /[\r\n\0]/.test(token)) throw Error('Cần token GitHub cho phiên làm việc này.');
-    this.#token = token.trim(); this.#fetch = request;
+    // Browser fetch is a branded global method. Invoking the unbound function
+    // as this.#fetch() makes the client its receiver and can throw before I/O.
+    this.#token = token.trim(); this.#fetch = request.bind(globalThis);
     this.prefix = `/repos/${encodeURIComponent(this.config.owner)}/${encodeURIComponent(this.config.repo)}`;
   }
   close() { this.#token = ''; this.#abort.abort(); this.#blobs.clear(); }
   async api(route, method = 'GET', body) {
     if (!this.#token) throw Error('Đã ngắt kết nối GitHub.');
-    let response;
+    const controller = new AbortController();
+    let timedOut = false;
+    const abortSession = () => controller.abort();
+    this.#abort.signal.addEventListener('abort', abortSession, { once: true });
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 45000);
     try {
-      response = await this.#fetch(`https://api.github.com${this.prefix}${route}`, {
+      const response = await this.#fetch(`https://api.github.com${this.prefix}${route}`, {
         method, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
-        signal: AbortSignal.any([this.#abort.signal, AbortSignal.timeout(45000)]),
+        signal: controller.signal,
         headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${this.#token}`, 'X-GitHub-Api-Version': '2026-03-10', ...(body ? { 'Content-Type': 'application/json' } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
-    } catch { throw Error('Mất kết nối GitHub hoặc đã ngắt phiên. Bản trên máy vẫn được giữ.'); }
-    if (!response.ok) {
-      const status = response.status;
-      const detail = status === 401 ? 'Token hết hạn hoặc không hợp lệ.' : status === 403 ? 'Thiếu quyền, nhánh bị bảo vệ hoặc đã chạm hạn mức API.' : status === 404 ? 'Không tìm thấy repo/nhánh, hoặc token chưa có quyền truy cập.' : status === 409 || status === 422 ? 'Nhánh có thể vừa thay đổi hoặc quy tắc repo từ chối commit. Hãy thử lưu lại; bản trên máy vẫn được giữ.' : 'Thử lại sau; bản trên máy vẫn được giữ.';
-      throw Error(`GitHub HTTP ${status}. ${detail}`);
+      if (!response.ok) {
+        const status = response.status;
+        const detail = status === 401 ? 'Token hết hạn hoặc không hợp lệ.' : status === 403 ? 'Thiếu quyền, nhánh bị bảo vệ hoặc đã chạm hạn mức API.' : status === 404 ? 'Không tìm thấy repo/nhánh, hoặc token chưa có quyền truy cập.' : status === 409 || status === 422 ? 'Nhánh có thể vừa thay đổi hoặc quy tắc repo từ chối commit. Hãy thử lưu lại; bản trên máy vẫn được giữ.' : 'Thử lại sau; bản trên máy vẫn được giữ.';
+        throw new GitHubResponseError(`GitHub HTTP ${status}. ${detail}`);
+      }
+      try { return await response.json(); }
+      catch (error) {
+        if (controller.signal.aborted) throw error;
+        throw new GitHubResponseError('GitHub trả dữ liệu không đọc được. Thử kết nối lại; bản trên máy vẫn được giữ.');
+      }
+    } catch (error) {
+      if (error instanceof GitHubResponseError) throw error;
+      if (this.#abort.signal.aborted) throw Error('Phiên kết nối GitHub đã đóng. Nhập lại URL và token để kết nối.');
+      if (timedOut || error?.name === 'TimeoutError') throw Error('GitHub chưa phản hồi sau thời gian chờ. Hãy thử lại; bản trên máy vẫn được giữ.');
+      if (/illegal invocation|incompatible receiver/i.test(error?.message || '')) throw Error('Lỗi gọi API mạng của trình duyệt. Tải lại trang để dùng phiên bản mới.');
+      if (globalThis.navigator?.onLine === false) throw Error('Thiết bị đang ngoại tuyến. Kết nối mạng rồi thử lại; bản trên máy vẫn được giữ.');
+      throw Error('Mất kết nối GitHub. Kiểm tra mạng hoặc trình chặn yêu cầu; trình duyệt cũng có thể đang chặn CORS. Bản trên máy vẫn được giữ.');
+    } finally {
+      clearTimeout(timer);
+      this.#abort.signal.removeEventListener('abort', abortSession);
     }
-    return response.json();
   }
   async assertPrivate() {
     const repo = await this.api('');
