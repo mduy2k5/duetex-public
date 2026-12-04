@@ -10,11 +10,11 @@ const text = bytes => new TextDecoder().decode(bytes);
 async function setup() {
   const { server, client } = await fixture(initial()); const baseline = await client.read();
   let local = { files: projectFromSnapshot(baseline).files, metadata: { ...metadata } };
-  let clock = Date.parse('2026-12-04T08:00:00Z'); let checkpoint = checkpointRecord(baseline); let lock = false; let taskId = 0;
-  const timers = new Map(), states = [];
-  const manager = new ReportSync({ client, getLocal: () => ({ files: new Map(local.files), metadata: { ...local.metadata } }), applySnapshot: async snapshot => { assert.equal(lock, true); const project = projectFromSnapshot(snapshot); local = { files: project.files, metadata: { main: project.main, engine: project.engine } }; }, persistCheckpoint: async value => { checkpoint = value; }, onState: state => states.push(state), onBusy: value => { lock = value; }, now: () => clock, setTimer: (fn, ms) => { const id = ++taskId; timers.set(id, { fn, ms }); return id; }, clearTimer: id => timers.delete(id) });
+  let clock = Date.parse('2026-12-04T08:00:00Z'); let checkpoint = checkpointRecord(baseline); let lock = false;
+  const states = [];
+  const manager = new ReportSync({ client, getLocal: () => ({ files: new Map(local.files), metadata: { ...local.metadata } }), applySnapshot: async snapshot => { assert.equal(lock, true); const project = projectFromSnapshot(snapshot); local = { files: project.files, metadata: { main: project.main, engine: project.engine } }; }, persistCheckpoint: async value => { checkpoint = value; }, onState: state => states.push(state), onBusy: value => { lock = value; }, now: () => clock });
   manager.setBase(baseline);
-  return { server, client, manager, baseline, states, timers, get local() { return local; }, get checkpoint() { return checkpoint; }, get clock() { return clock; }, advance(ms) { clock += ms; }, async tick() { const [id, task] = [...timers][0]; timers.delete(id); clock += task.ms; await task.fn(); } };
+  return { server, client, manager, baseline, states, get local() { return local; }, get checkpoint() { return checkpoint; }, get clock() { return clock; }, advance(ms) { clock += ms; } };
 }
 
 test('reload restores a validated hash checkpoint and saves into the existing folder', async () => {
@@ -62,13 +62,13 @@ test('first connection with different files offers a choice without writing anyt
     assert.equal(t.server.calls.some(call => call.method !== 'GET'), false);
   } finally { t.manager.stop(); t.client.close(); }
 });
-test('no-change timer checks only the current head and creates no empty versions', async () => {
+test('manual sync checks only the current head when unchanged and creates no empty versions', async () => {
   const t = await setup();
   try {
-    const head = t.server.head; t.server.calls.length = 0; await t.tick();
+    const head = t.server.head; t.server.calls.length = 0; await t.manager.run();
     assert.equal(t.server.head, head); assert.equal(t.states.at(-1).phase, 'current');
     assert.equal(t.server.calls.some(c => c.route.includes('/git/trees/')), false);
-    assert.equal(t.server.calls.some(c => c.method !== 'GET'), false); assert.equal(t.timers.size, 1);
+    assert.equal(t.server.calls.some(c => c.method !== 'GET'), false);
   } finally { t.manager.stop(); t.client.close(); }
 });
 test('initial save of an unlinked draft preserves remote-only files', async () => {
@@ -81,13 +81,13 @@ test('initial save of an unlinked draft preserves remote-only files', async () =
     assert.equal(text(saved.files.get('chapter.tex')), 'chapter old');
   } finally { t.manager.stop(); t.client.close(); }
 });
-test('periodic save creates a timestamped version and advances the checkpoint', async () => {
+test('manual save creates a timestamped version and advances the checkpoint', async () => {
   const t = await setup();
   try {
-    t.local.files.set('main.tex', enc('autosaved text')); t.manager.markEdited(); await t.tick();
+    t.local.files.set('main.tex', enc('manually saved text')); t.manager.markEdited(); t.advance(60000); await t.manager.run();
     const commit = t.server.commits.get(t.server.head);
-    assert.match(commit.message, /^Auto-save report · 2026-12-04T08:01:00\.000Z$/);
-    assert.equal(text(commit.files.get(rootPath('main.tex'))), 'autosaved text');
+    assert.match(commit.message, /^Save report · 2026-12-04T08:01:00\.000Z$/);
+    assert.equal(text(commit.files.get(rootPath('main.tex'))), 'manually saved text');
     assert.equal(t.checkpoint.head, t.server.head); assert.equal(t.manager.lastSaved, t.clock);
     assert.equal(t.states.at(-1).phase, 'saved');
     const history = await t.client.history(); assert.equal(history[0].sha, t.server.head); assert.ok(history[0].date);
@@ -97,32 +97,35 @@ test('remote-only update is pulled without committing the old local copy back', 
   const t = await setup();
   try {
     const remote = new Map(t.server.commits.get(t.server.head).files); remote.set(rootPath('chapter.tex'), enc('new remote chapter')); await t.server.advance(remote);
-    const head = t.server.head; await t.tick();
+    const head = t.server.head; await t.manager.run();
     assert.equal(t.server.head, head); assert.equal(text(t.local.files.get('chapter.tex')), 'new remote chapter');
     assert.equal(t.checkpoint.head, head); assert.equal(t.states.at(-1).phase, 'updated');
   } finally { t.manager.stop(); t.client.close(); }
 });
-test('same-file conflict pauses automatic writes, preserves local data, and allows an explicit reviewed base', async () => {
+test('same-file conflict preserves local data and allows an explicit reviewed base', async () => {
   const t = await setup();
   try {
     t.local.files.set('main.tex', enc('local text'));
     const remote = new Map(t.server.commits.get(t.server.head).files); remote.set(rootPath('main.tex'), enc('remote text')); await t.server.advance(remote);
     const head = t.server.head;
     await assert.rejects(t.manager.run(), ConflictError);
-    assert.equal(t.manager.paused, true); assert.equal(t.timers.size, 0); assert.equal(t.server.head, head);
+    assert.equal(t.manager.paused, true); assert.equal(t.server.head, head);
     assert.equal(text(t.local.files.get('main.tex')), 'local text'); assert.equal(t.checkpoint.head, t.baseline.head);
     t.manager.setBase(await t.client.read()); // User reviewed this new base in the UI.
     await t.manager.run(); assert.equal(text(t.server.commits.get(t.server.head).files.get(rootPath('main.tex'))), 'local text');
   } finally { t.manager.stop(); t.client.close(); }
 });
-test('offline save retains the draft and checkpoint, backs off, then resumes', async () => {
+test('offline save retains the draft and checkpoint until a manual retry', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const t = await setup();
   try {
     t.local.files.set('main.tex', enc('offline draft')); t.server.offline = true;
     await assert.rejects(t.manager.run(), /Mất kết nối/);
     assert.equal(t.checkpoint.head, t.baseline.head); assert.equal(text(t.local.files.get('main.tex')), 'offline draft');
-    assert.equal([...t.timers.values()][0].ms, 120000);
-    t.server.offline = false; await t.manager.run(); assert.equal(t.checkpoint.head, t.server.head);
+    t.server.offline = false; const calls = t.server.calls.length;
+    context.mock.timers.tick(3600000); await Promise.resolve();
+    assert.equal(t.server.calls.length, calls); assert.equal(t.checkpoint.head, t.baseline.head);
+    await t.manager.run(); assert.equal(t.checkpoint.head, t.server.head);
   } finally { t.manager.stop(); t.client.close(); }
 });
 test('lost save acknowledgement retries without creating a second version', async () => {
@@ -133,19 +136,25 @@ test('lost save acknowledgement retries without creating a second version', asyn
     await t.manager.run(); assert.equal(t.server.head, head); assert.equal(t.checkpoint.head, head);
   } finally { t.manager.stop(); t.client.close(); }
 });
-test('typing defers the automatic transaction until an idle window', async () => {
+test('editing and elapsed time never sync; legacy automatic callers are ignored until an explicit sync', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const t = await setup();
   try {
-    t.manager.markEdited(); t.server.calls.length = 0;
+    const head = t.server.head; t.server.calls.length = 0;
+    t.local.files.set('main.tex', enc('only save after click')); t.manager.markEdited();
+    t.advance(3600000); context.mock.timers.tick(3600000); await Promise.resolve();
     assert.equal((await t.manager.run({ automatic: true })).skipped, true);
-    assert.equal(t.server.calls.length, 0); assert.equal([...t.timers.values()][0].ms, 3000);
+    assert.equal(t.server.calls.length, 0); assert.equal(t.server.head, head);
+    await t.manager.run();
+    assert.notEqual(t.server.head, head);
+    assert.equal(text(t.server.commits.get(t.server.head).files.get(rootPath('main.tex'))), 'only save after click');
   } finally { t.manager.stop(); t.client.close(); }
 });
 test('stopping an in-flight check cannot apply a late remote response', async () => {
   let resolve; let applied = false;
   const client = { config, localSnapshot: async () => ({ index: {} }), getHead: () => new Promise(r => { resolve = r; }), read: async () => { throw Error('must not read after stop'); } };
-  const sync = new ReportSync({ client, getLocal: () => ({ files: new Map(), metadata }), applySnapshot: () => { applied = true; }, persistCheckpoint: () => {}, setTimer: () => 1, clearTimer: () => {} });
+  const sync = new ReportSync({ client, getLocal: () => ({ files: new Map(), metadata }), applySnapshot: () => { applied = true; }, persistCheckpoint: () => {} });
   sync.setBase({ head: 'a'.repeat(40), index: {}, configKey: configKey(config) });
   const running = sync.run(); await Promise.resolve(); await Promise.resolve(); sync.stop(); resolve('b'.repeat(40)); await running;
-  assert.equal(applied, false); assert.equal(sync.timer, null);
+  assert.equal(applied, false); assert.equal(sync.active, false);
 });

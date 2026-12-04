@@ -61,15 +61,15 @@
     <div id="git-message" class="git-message" role="status">Chọn repo private chứa báo cáo để mở hoặc lưu.</div>
     <section class="sync-panel" aria-label="Đồng bộ báo cáo">
       <h3>Đồng bộ báo cáo</h3><p id="sync-destination" class="sync-destination">Chưa kết nối</p>
-      <label class="checkbox-label"><input id="sync-auto" type="checkbox" checked /> Tự kiểm tra bản mới và lưu thay đổi khi trang đang mở</label>
-      <label>Chu kỳ<select id="sync-interval"><option value="30">30 giây</option><option value="60" selected>60 giây</option><option value="120">2 phút</option><option value="300">5 phút</option></select></label>
+      <p>Bấm nút khi muốn lấy bản mới và lưu các thay đổi lên GitHub. Mỗi lần lưu có thay đổi sẽ tạo một phiên bản có thời gian.</p>
+      <button id="git-sync-now" class="button primary" disabled>Đồng bộ ngay</button>
       <p id="sync-status" role="status">Chưa kết nối</p>
       <dl class="sync-metrics"><div><dt>Kiểm tra gần nhất</dt><dd id="sync-last-check">—</dd></div><div><dt>Lần lưu từ máy này</dt><dd id="sync-last-save">—</dd></div><div><dt>Phiên bản đang đối chiếu</dt><dd id="sync-last-version">—</dd></div></dl>
     </section>
     <section id="sync-initial-choice" class="sync-choice" hidden>
       <strong>Chọn bản để bắt đầu</strong><p id="sync-initial-description"></p><p id="sync-remote-head" class="muted"></p>
       <ul id="sync-changes"></ul><button id="git-initialize" class="button primary" disabled>Lưu bản trên máy thành phiên bản mới</button>
-      <p class="muted">Mở bản GitHub hoặc lưu bản trên máy là lựa chọn của bạn. Có bản dự phòng local trước khi thay; các lần sau tự đối chiếu theo mốc commit.</p>
+      <p class="muted">Có bản dự phòng local trước khi thay. Các lần sau dùng mốc commit để đối chiếu khi bạn bấm Đồng bộ ngay.</p>
     </section>
     <label>Nội dung commit<input id="git-commit-message" value="Update LaTeX report" maxlength="200" /></label>
     <div class="dialog-actions"><button class="button quiet" id="git-review" disabled>Đối chiếu để chọn bản lưu</button><button class="button quiet" id="git-pull" disabled>Mở bản GitHub mới nhất</button><button class="button primary" id="close-git">Đóng</button></div>

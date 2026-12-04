@@ -28,7 +28,7 @@ Mở URL loopback được in ra (mặc định http://localhost:4174). Khi lấ
 
 Compiler và basic.data được chia thành chunk tối đa 16 MiB. Service Worker ghép stream theo manifest, kiểm tra SHA-256 khi tải chunk và cache. Từng asset dưới 25 MiB; tải lần đầu tổng WASM + data khoảng 120 MiB chưa tính app. Cần HTTPS hoặc localhost và Service Worker hoạt động. Khi xóa site data, bản thảo và cache đều có thể mất; nên xuất ZIP.
 
-Các gói/font TeX chưa có trong basic được lấy từ https://texlive2026.texlyre.org theo cơ chế upstream và cache bởi Service Worker. Dịch vụ đó nhận tên tệp cần tải và metadata kết nối. Không gọi API biên dịch từ xa, không có analytics. Bản GitHub Pages có ô nhập URL repo và PAT cho phiên; cả hai chỉ trong RAM, token chỉ gửi đến GitHub API. IndexedDB lưu checkpoint chỉ gồm mã commit/hash tệp, không có URL/token; mốc được xác minh lại khi kết nối. Tự đồng bộ mặc định 60 giây khi trang đang mở, có lịch sử Git và dừng khi gặp xung đột. Offline chỉ hoạt động khi các asset/gói cần dùng đã được cache; đồng bộ GitHub cần mạng.
+Các gói/font TeX chưa có trong basic được lấy từ https://texlive2026.texlyre.org theo cơ chế upstream và cache bởi Service Worker. Dịch vụ đó nhận tên tệp cần tải và metadata kết nối. Không gọi API biên dịch từ xa, không có analytics. Bản GitHub Pages có ô nhập URL repo và PAT cho phiên; cả hai chỉ trong RAM, token chỉ gửi đến GitHub API. IndexedDB lưu checkpoint chỉ gồm mã commit/hash tệp, không có URL/token; mốc được xác minh lại khi kết nối. Người dùng bấm **Đồng bộ ngay** để lấy/lưu phiên bản; không có đồng bộ định kỳ hoặc tự thử lại. Có lịch sử Git và dừng khi gặp xung đột. Offline chỉ hoạt động khi các asset/gói cần dùng đã được cache; đồng bộ GitHub cần mạng.
 
 ## Font Windows
 

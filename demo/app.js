@@ -278,6 +278,7 @@ function setBusy(value) {
   for (const id of ['import-files', 'import-fonts', 'new-file', 'load-sample', 'engine', 'main-file']) $(id).disabled = value || gitBusy;
   $('git-pull').disabled = value || gitBusy || !gitClient;
   $('git-save').disabled = value || gitBusy || !gitClient;
+  $('git-sync-now').disabled = value || gitBusy || !gitClient;
   $('git-connect').disabled = value || gitBusy;
   $('git-disconnect').disabled = value || gitBusy || !gitClient;
   for (const id of ['git-initialize', 'git-review', 'git-refresh-history']) $(id).disabled = value || gitBusy || !gitClient;
@@ -455,8 +456,6 @@ window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKe
 window.addEventListener('resize', () => { if (pdfDocument) renderPage().catch(() => {}); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushEditor(); save(); } });
 window.addEventListener('beforeunload', () => { worker?.terminate(); reportSync?.stop(); gitClient?.close(); });
-window.addEventListener('online', () => { reportSync?.run({ automatic: true }).catch(() => {}); });
-window.addEventListener('focus', () => { reportSync?.run({ automatic: true }).catch(() => {}); });
 
 function setGitBusy(value) {
   gitBusy = value; setBusy(busy);
@@ -501,20 +500,19 @@ async function storeCheckpoint(value) {
   if (!await save()) throw Error('Chưa lưu được mốc đồng bộ trên máy. Hãy xuất ZIP để giữ bản đang soạn.');
 }
 function renderSyncState(state) {
-  const labels = { ready: 'Sẵn sàng đồng bộ', dirty: 'Có thay đổi trên máy', syncing: 'Đang đồng bộ…', current: 'Đã ở bản mới nhất', saved: 'Đã lưu phiên bản mới', updated: 'Đã nhận bản mới nhất', choose: 'Cần chọn bản để bắt đầu', conflict: 'Tạm dừng: cần đối chiếu xung đột', error: 'Chưa đồng bộ được' };
+  const labels = { ready: 'Bấm Đồng bộ ngay khi muốn kiểm tra hoặc lưu', dirty: 'Có thay đổi trên máy', syncing: 'Đang đồng bộ…', current: 'Đã ở bản mới nhất', saved: 'Đã lưu phiên bản mới', updated: 'Đã nhận bản mới nhất', choose: 'Cần chọn bản để bắt đầu', conflict: 'Cần đối chiếu xung đột', error: 'Chưa đồng bộ được' };
   const label = labels[state.phase] || state.phase;
   $('sync-status').textContent = label;
   $('github-state').textContent = `GitHub · ${label}`;
   $('sync-last-check').textContent = timeLabel(state.lastChecked);
   if (state.lastSaved) $('sync-last-save').textContent = timeLabel(state.lastSaved);
   $('sync-last-version').textContent = state.head?.slice(0, 7) || '—';
-  if (state.error) { showGitError(state.error.message); if (state.phase === 'conflict') showToast('Đã dừng tự đồng bộ để giữ các bản sửa. Mở GitHub để đối chiếu.'); }
+  if (state.error) { showGitError(state.error.message); if (state.phase === 'conflict') showToast('Các bản sửa được giữ. Chọn Đối chiếu để chọn bản lưu.'); }
   else if (state.phase !== 'dirty') gitNotice(label);
   if (state.head && ['saved', 'updated', 'current'].includes(state.phase) && state.head !== historyHead) refreshHistory().catch(() => {});
 }
 function createReportSync(client) {
   const manager = new ReportSync({ client, getLocal: readLocalProject, applySnapshot: acceptGitSnapshot, persistCheckpoint: storeCheckpoint, onState: renderSyncState, onBusy: setGitBusy, isBusy: () => busy || gitBusy });
-  manager.setAuto($('sync-auto').checked, $('sync-interval').value);
   return manager;
 }
 function showInitialChoice(prepared) {
@@ -535,7 +533,7 @@ async function prepareLinkedDraft() {
   if (prepared.base) {
     pendingRemote = null; $('sync-initial-choice').hidden = true;
     reportSync.setBase(prepared.base); await storeCheckpoint(prepared.base);
-    gitNotice(prepared.mode === 'resumed' ? 'Đã khôi phục mốc đồng bộ sau khi xác minh commit. Bạn có thể đồng bộ ngay hoặc để tự động theo chu kỳ.' : 'Bản trên máy khớp GitHub. Đã sẵn sàng đồng bộ.');
+    gitNotice(prepared.mode === 'resumed' ? 'Đã khôi phục mốc đồng bộ. Bấm Đồng bộ ngay để kiểm tra bản mới và lưu thay đổi.' : 'Bản trên máy khớp GitHub. Bấm Đồng bộ ngay khi cần.');
   } else showInitialChoice(prepared);
   await refreshHistory().catch(error => { $('git-history').textContent = error.message; });
   return prepared;
@@ -586,20 +584,21 @@ $('git-pull').onclick = async () => {
     const snapshot = await gitClient.read(); projectFromSnapshot(snapshot);
     await acceptGitSnapshot(snapshot); reportSync.setBase(snapshot); await storeCheckpoint(snapshot);
     pendingRemote = null; $('sync-initial-choice').hidden = true;
-    gitNotice('Đã mở bản mới nhất và bật đồng bộ theo thiết lập.'); await refreshHistory(); $('git-dialog').close();
+    gitNotice('Đã mở bản mới nhất. Bấm Đồng bộ ngay khi muốn kiểm tra hoặc lưu thay đổi.'); await refreshHistory(); $('git-dialog').close();
   } catch (error) { showGitError(error.message); }
   finally { setGitBusy(false); }
 };
 $('git-save').onclick = async () => {
   if (gitBusy || busy || !gitClient) return;
   try {
-    if (!reportSync?.base) { setGitBusy(true); await prepareLinkedDraft(); setGitBusy(false); if (!reportSync?.base) { $('git-dialog').showModal(); return; } }
+    if (!reportSync?.base) { setGitBusy(true); await prepareLinkedDraft(); setGitBusy(false); if (!reportSync?.base) { if (!$('git-dialog').open) $('git-dialog').showModal(); return; } }
     const result = await reportSync.run({ message: $('git-commit-message').value.trim() ? `${$('git-commit-message').value.trim()} · ${new Date().toISOString()}` : undefined });
     if (result?.changed) showToast('Đã lưu phiên bản mới lên GitHub.');
     else if (result?.current) showToast('Đã kiểm tra: báo cáo đang ở bản mới nhất.');
   } catch (error) { showGitError(error.message); if (!$('git-dialog').open) $('git-dialog').showModal(); }
   finally { if (!reportSync?.running) setGitBusy(false); }
 };
+$('git-sync-now').onclick = $('git-save').onclick;
 $('git-initialize').onclick = async () => {
   if (gitBusy || busy || !gitClient || !pendingRemote) return;
   try {
@@ -624,7 +623,6 @@ $('git-review').onclick = async () => {
   } catch (error) { showGitError(error.message); }
   finally { setGitBusy(false); }
 };
-for (const id of ['sync-auto', 'sync-interval']) $(id).onchange = () => reportSync?.setAuto($('sync-auto').checked, $('sync-interval').value);
 $('git-restore-backup').onclick = async () => {
   if (busy || gitBusy || !database) return;
   try {
