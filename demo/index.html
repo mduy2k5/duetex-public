@@ -13,7 +13,7 @@
   <header class="topbar">
     <a class="brand" href="./" aria-label="DueTeX trang chính"><span class="brand-mark">D<span>τ</span></span><span>DueTeX<span class="brand-sub">BROWSER LAB</span></span></a>
     <div class="project-heading"><span class="project-label">KHÔNG GIAN LÀM VIỆC</span><strong id="project-title">Một ý tưởng bắt đầu ở đây</strong></div>
-    <div class="header-actions"><span class="privacy-pill"><span class="shield">◇</span> Biên dịch trên máy bạn</span><button class="button quiet" id="export-project">Xuất ZIP</button><button class="button quiet" id="git-save" disabled>Lưu lên GitHub</button><button class="button primary" id="compile"><span class="play-symbol">▶</span><span id="compile-label">Biên dịch</span><kbd>Ctrl ↵</kbd></button><button class="button danger" id="cancel" hidden>Hủy</button></div>
+    <div class="header-actions"><span class="privacy-pill"><span class="shield">◇</span> Biên dịch trên máy bạn</span><button class="button quiet" id="export-project">Xuất ZIP</button><button class="button quiet" id="git-save" disabled>Đồng bộ ngay</button><button class="button primary" id="compile"><span class="play-symbol">▶</span><span id="compile-label">Biên dịch</span><kbd>Ctrl ↵</kbd></button><button class="button danger" id="cancel" hidden>Hủy</button></div>
   </header>
   <main class="workspace">
     <aside class="file-sidebar" aria-label="Tệp dự án">
@@ -53,14 +53,28 @@
     <p>Nhập URL repo private và access token có quyền <strong>Contents: Read and write</strong>. URL và token chỉ giữ trong phiên, quên khi tải lại hoặc ngắt kết nối. Token chỉ gửi trực tiếp đến GitHub.</p>
     <form id="git-form" autocomplete="off">
       <label>URL repo private<input id="git-url" type="url" required autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" /></label>
-      <div class="git-fields"><label>Nhánh<input id="git-branch" required spellcheck="false" /></label><label>Thư mục báo cáo<input id="git-folder" required spellcheck="false" /></label></div>
+      <div class="git-fields"><label>Nhánh<input id="git-branch" required spellcheck="false" /></label><label>Thư mục đích<input id="git-folder" required spellcheck="false" placeholder="reports/latex_20261203" /></label></div>
       <label>GitHub token<input id="git-token" type="password" autocomplete="off" spellcheck="false" placeholder="Nhập token cho phiên làm việc" required /></label>
       <label class="checkbox-label"><input type="checkbox" id="git-fonts" /> Đồng bộ font vào repo private (mặc định giữ font trên máy)</label>
       <div class="dialog-actions"><button class="button quiet" id="git-disconnect" type="button" disabled>Ngắt kết nối</button><button class="button primary" id="git-connect" type="submit">Kết nối</button></div>
     </form>
     <div id="git-message" class="git-message" role="status">Chọn repo private chứa báo cáo để mở hoặc lưu.</div>
+    <section class="sync-panel" aria-label="Đồng bộ báo cáo">
+      <h3>Đồng bộ báo cáo</h3><p id="sync-destination" class="sync-destination">Chưa kết nối</p>
+      <label class="checkbox-label"><input id="sync-auto" type="checkbox" checked /> Tự kiểm tra bản mới và lưu thay đổi khi trang đang mở</label>
+      <label>Chu kỳ<select id="sync-interval"><option value="30">30 giây</option><option value="60" selected>60 giây</option><option value="120">2 phút</option><option value="300">5 phút</option></select></label>
+      <p id="sync-status" role="status">Chưa kết nối</p>
+      <dl class="sync-metrics"><div><dt>Kiểm tra gần nhất</dt><dd id="sync-last-check">—</dd></div><div><dt>Lần lưu từ máy này</dt><dd id="sync-last-save">—</dd></div><div><dt>Phiên bản đang đối chiếu</dt><dd id="sync-last-version">—</dd></div></dl>
+    </section>
+    <section id="sync-initial-choice" class="sync-choice" hidden>
+      <strong>Chọn bản để bắt đầu</strong><p id="sync-initial-description"></p><p id="sync-remote-head" class="muted"></p>
+      <ul id="sync-changes"></ul><button id="git-initialize" class="button primary" disabled>Lưu bản trên máy thành phiên bản mới</button>
+      <p class="muted">Mở bản GitHub hoặc lưu bản trên máy là lựa chọn của bạn. Có bản dự phòng local trước khi thay; các lần sau tự đối chiếu theo mốc commit.</p>
+    </section>
     <label>Nội dung commit<input id="git-commit-message" value="Update LaTeX report" maxlength="200" /></label>
-    <div class="dialog-actions"><button class="button quiet" id="git-pull" disabled>Mở bản GitHub</button><button class="button primary" id="close-git">Đóng</button></div>
+    <div class="dialog-actions"><button class="button quiet" id="git-review" disabled>Đối chiếu để chọn bản lưu</button><button class="button quiet" id="git-pull" disabled>Mở bản GitHub mới nhất</button><button class="button primary" id="close-git">Đóng</button></div>
+    <section class="sync-history"><div class="logs-header"><h3>Lịch sử phiên bản</h3><button id="git-refresh-history" class="text-button" disabled>Làm mới</button></div><ol id="git-history"></ol></section>
+    <button id="git-restore-backup" class="text-button">Khôi phục bản trên máy trước đồng bộ</button>
     <p class="muted">Sửa cùng một tệp ở cả hai máy sẽ cần đối chiếu trước khi lưu. Bạn luôn có thể Xuất ZIP để giữ riêng bản trên máy.</p>
   </div></dialog>
   <script type="module" src="./app.js"></script>

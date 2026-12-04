@@ -72,7 +72,7 @@ test('all fixed DOM ids exist; app and worker use relative/base-aware asset path
   assert.doesNotMatch(app, /(?:new Worker|register)\('\//);
   assert.doesNotMatch(worker, /'\/engine\//);
   assert.match(app, /new URL\('\.\/', import\.meta\.url\)/);
-  assert.match(app, /draftRecord\(\{ files, active, main, engine \}\)/);
+  assert.match(app, /draftRecord\(\{ files, active, main, engine, syncCheckpoint \}\)/);
   assert.doesNotMatch(app, /saved\.gitConfig|saved\.gitBase/);
   assert.doesNotMatch(app, /localStorage\.setItem|sessionStorage\.setItem/);
 });

@@ -4,19 +4,22 @@ Viết LaTeX, biên dịch PDF bằng BusyTeX WebAssembly trong trình duyệt v
 
 - Web: https://mduy2k5.github.io/duetex-public/latest.html
 - Mã web: https://github.com/mduy2k5/duetex-public
-- Repo báo cáo mặc định: `mduy2k5/duetex-private`, nhánh `main`, thư mục `reports/latex_20261203/`.
+- Báo cáo đã nhập: `mduy2k5/duetex-private`, nhánh `main`, thư mục `reports/latex_20261203/`. Mỗi lần kết nối cần nhập rõ thư mục đích; không tự rơi về thư mục cũ.
 
 ## Mở và lưu báo cáo
 
 1. Mở web, chọn **GitHub · Chưa kết nối** ở cuối cột tệp.
-2. Nhập **URL repo private**, ví dụ `https://github.com/mduy2k5/duetex-private`, nhánh `main`, thư mục `reports/latex_20261203`, cùng access token. Chọn **Kết nối**, rồi **Mở bản GitHub**. Xuất ZIP nếu muốn giữ bản hiện tại trước khi mở.
-3. Nhập font từ máy nếu báo cáo dùng font riêng. Giữ `main.tex` là tệp chính, chọn XeLaTeX.
-4. Sửa nội dung và bấm **Biên dịch**. Bản thảo tự lưu bằng IndexedDB trên trình duyệt.
-5. Bấm **Lưu lên GitHub** để tạo một commit cho các tệp thay đổi. Người còn lại mở bản GitHub để nhận bản mới.
+2. Nhập **URL repo private**, ví dụ `https://github.com/mduy2k5/duetex-private`, nhánh `main`, thư mục đích `reports/latex_20261203`, cùng access token. Chọn **Kết nối** để kiểm tra bản mới nhất và mốc đồng bộ.
+3. Khi đã có mốc hash hợp lệ, ứng dụng khôi phục mốc và có thể tiếp tục lưu ngay. Lần đầu nếu hai bản khác nhau, chọn **Mở bản GitHub mới nhất** hoặc **Lưu bản trên máy thành phiên bản mới**. Danh sách thay đổi được hiện trước khi chọn; tệp chỉ có trên GitHub được giữ trong lần lưu khởi tạo. Có một bản dự phòng local trước khi thay nội dung.
+4. Nhập font từ máy nếu báo cáo dùng font riêng. Giữ `main.tex` là tệp chính, chọn XeLaTeX.
+5. Sửa nội dung và bấm **Biên dịch**. Bản thảo tự lưu bằng IndexedDB trên trình duyệt.
+6. Bật tự đồng bộ, mặc định **60 giây** (chọn 30 giây, 2 phút hoặc 5 phút), hoặc bấm **Đồng bộ ngay**. Mỗi chu kỳ kiểm tra HEAD: lấy thay đổi remote khi local sạch; gộp/lưu thay đổi local thành commit có thời gian; không tạo commit rỗng nếu không có thay đổi. Có khoảng chờ ngắn khi đang gõ để hạn chế ngắt thao tác.
 
 URL kết nối và token chỉ giữ trong RAM của phiên. Token gửi trực tiếp tới `https://api.github.com` qua Authorization header. Không lưu URL/token vào localStorage, IndexedDB hoặc hosting; không gắn token vào URL, mã nguồn hay log. Tải lại trang cần nhập lại URL/token. Ngắt kết nối sẽ xóa cấu hình trong phiên. Không dùng token của người khác, không chia sẻ token trong chat hoặc đưa token vào repo.
 
-Bản thảo vẫn lưu cục bộ để tránh mất nội dung đang sửa. Snapshot đồng bộ cũng chỉ trong RAM, nên sau khi tải lại, xuất ZIP nếu có sửa đổi chưa đẩy rồi mở bản GitHub để tiếp tục. Ứng dụng không tự coi bản local chưa xác minh là bản mới nhất và ghi đè remote. Bản nháp từ phiên bản cũ được ghi lại chỉ với nội dung/tệp, loại bỏ thông tin kết nối đã lưu trước đó.
+Bản thảo cùng checkpoint gồm **mã commit + hash tệp tương đối** được giữ trong IndexedDB. Checkpoint không chứa URL, owner/repo, token hay configKey. Sau khi nhập lại URL/token, checkpoint phải khớp với commit bất biến trong repo/thư mục vừa kết nối mới được dùng làm base. Nhờ đó tải lại trang không còn làm mất mốc và chặn mọi lần lưu vào thư mục đã có báo cáo. Checkpoint sai hoặc khác thư mục đưa về bước chọn bản, không tự ghi đè. Cấu hình kết nối cũ bị loại bỏ khi ghi lại bản nháp.
+
+Khung **Đồng bộ báo cáo** hiện đích lưu, trạng thái, thời gian kiểm tra/lưu và mã phiên bản. **Lịch sử phiên bản** liệt kê 10 commit gần nhất ảnh hưởng thư mục, có thời gian và liên kết xem diff trên GitHub. Lịch sử là commit Git; không nhân bản cả báo cáo vào thư mục mang thời gian sau mỗi lần lưu. Tự đồng bộ chỉ chạy khi trang còn mở và đã kết nối; trình duyệt có thể giảm nhịp timer ở tab nền. Đóng trang quên token và dừng đồng bộ, nhưng vẫn giữ bản thảo/checkpoint local.
 
 Tạo **fine-grained PAT** với resource owner phù hợp, chỉ chọn repo báo cáo, quyền **Contents: Read and write**, đặt hạn sử dụng. Không cần quyền Actions/Workflows cho thao tác lưu báo cáo. Xem [hướng dẫn token chính thức](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
 
@@ -25,8 +28,8 @@ Tạo **fine-grained PAT** với resource owner phù hợp, chỉ chọn repo b�
 ## Cách lưu và xử lý xung đột
 
 - REST Git Database API tạo blob → tree dựa trên cây remote hiện tại → một commit → cập nhật nhánh với `force: false`.
-- Giữ snapshot hash của lần đồng bộ làm base trong RAM; bản thảo nằm trong IndexedDB. Thay đổi khác tệp được gộp tự động trong cùng phiên.
-- Cùng một tệp bị sửa ở hai phía, hoặc một phía xóa và phía kia sửa, sẽ dừng với danh sách xung đột. Không tự chọn ghi đè. Xuất ZIP để giữ bản local, mở bản GitHub để đối chiếu rồi sửa/tái nhập phần cần giữ.
+- Giữ checkpoint hash không có URL/token trong IndexedDB, xác minh lại khi kết nối. Thay đổi khác tệp được gộp tự động.
+- Cùng một tệp bị sửa ở hai phía, hoặc một phía xóa và phía kia sửa, sẽ tạm dừng tự đồng bộ. Chọn **Đối chiếu để chọn bản lưu** để xem bản GitHub và các tệp khác; sau khi đối chiếu/chỉnh sửa, chủ động chọn lưu bản máy thành phiên bản mới hoặc mở bản GitHub. Có **Khôi phục bản trên máy trước đồng bộ** để lấy lại bản dự phòng gần nhất; vẫn nên xuất ZIP cho các bản cần giữ lâu dài.
 - Nếu remote đổi ngay trước cập nhật nhánh, GitHub từ chối non-fast-forward. Bấm lưu lại để đọc remote và kiểm tra xung đột; không force push.
 - Tệp ngoài thư mục báo cáo và tệp không thuộc phạm vi quản lý được giữ nguyên.
 - Đây là đồng bộ theo commit, chưa phải cộng tác từng phím/con trỏ như Overleaf. Với báo cáo một `main.tex` lớn, hai người sửa lệch giờ hoặc chia chương thành các tệp sẽ thuận tiện hơn.

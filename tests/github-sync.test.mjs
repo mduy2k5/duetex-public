@@ -3,10 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { GitHubProject, ConflictError, blobSha, toBase64, fromBase64, configKey, mergeIndices, normalizeConfig, parseRepoUrl, projectFromSnapshot } from '../demo/github-sync.js';
 import { draftRecord } from '../demo/draft-storage.js';
-const enc = value => new TextEncoder().encode(value);
-const config = { owner: 'writer', repo: 'private', branch: 'main', folder: 'reports/thesis', includeFonts: false };
-const rootPath = path => `${config.folder}/${path}`;
-const digest = value => createHash('sha1').update(JSON.stringify(value)).digest('hex');
+import {enc, config, rootPath, fixture} from './fake-github.mjs';
 
 test('repo URL accepts HTTPS repository links and refuses credentials or other hosts', () => {
   assert.deepEqual(parseRepoUrl(' https://github.com/writer/private.git/ '), { owner: 'writer', repo: 'private' });
@@ -21,76 +18,6 @@ test('legacy draft migration preserves content and drops URL, token and connecti
   const serialized = JSON.stringify(record);
   for (const marker of ['github.com', 'fake-secret-token', 'gitConfig', 'gitBase', 'legacy-head']) assert.equal(serialized.includes(marker), false);
 });
-
-// Independent in-memory Git object store: trees and commits are immutable;
-// publishing a sibling commit is rejected exactly like a non-fast-forward push.
-class FakeGitHub {
-  blobs = new Map(); trees = new Map(); commits = new Map(); calls = [];
-  head; private = true; race = false; loseAcknowledgement = false;
-  async tree(files) {
-    const build = async prefix => {
-      const names = new Map();
-      for (const [path, bytes] of files) if (path.startsWith(prefix)) {
-        const relative = path.slice(prefix.length); const [name, ...rest] = relative.split('/');
-        if (rest.length) names.set(name, null); else names.set(name, bytes);
-      }
-      const entries = [];
-      for (const [name, bytes] of names) {
-        if (bytes === null) entries.push({ path: name, mode: '040000', type: 'tree', sha: await build(prefix + name + '/') });
-        else { const sha = await blobSha(bytes); this.blobs.set(sha, bytes.slice()); entries.push({ path: name, mode: '100644', type: 'blob', sha, size: bytes.length }); }
-      }
-      const sha = digest(entries); this.trees.set(sha, entries); return sha;
-    };
-    return build('');
-  }
-  async advance(files, parent = this.head) {
-    const tree = await this.tree(files); const sha = digest({ tree, parent, n: this.commits.size });
-    this.commits.set(sha, { tree: { sha: tree }, parents: parent ? [{ sha: parent }] : [], files: new Map(files) }); this.head = sha;
-    return sha;
-  }
-  flatten(sha, prefix = '') {
-    return this.trees.get(sha).flatMap(entry => [{ ...entry, path: prefix + entry.path }, ...(entry.type === 'tree' ? this.flatten(entry.sha, prefix + entry.path + '/') : [])]);
-  }
-  request = async (value, options) => {
-    const url = new URL(value); assert.equal(url.origin, 'https://api.github.com');
-    assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error');
-    assert.equal(options.headers.Authorization, 'Bearer fake-session-token');
-    const route = url.pathname.replace('/repos/writer/private', '');
-    const body = options.body ? JSON.parse(options.body) : null;
-    this.calls.push({ route, method: options.method, body });
-    const response = (data, status = 200) => Response.json(data, { status });
-    if (route === '') return response({ private: this.private });
-    if (route === '/git/ref/heads/main') return response({ object: { sha: this.head } });
-    if (route.startsWith('/git/commits/') && options.method === 'GET') return response(this.commits.get(route.split('/').pop()));
-    if (route.startsWith('/git/trees/') && options.method === 'GET') {
-      const sha = route.split('/').pop(); return response({ tree: url.searchParams.has('recursive') ? this.flatten(sha) : this.trees.get(sha), truncated: false });
-    }
-    if (route.startsWith('/git/blobs/') && options.method === 'GET') { const sha = route.split('/').pop(); return response({ encoding: 'base64', content: toBase64(this.blobs.get(sha)) }); }
-    if (route === '/git/blobs') { const bytes = fromBase64(body.content); const sha = await blobSha(bytes); this.blobs.set(sha, bytes); return response({ sha }, 201); }
-    if (route === '/git/trees') {
-      const files = new Map(this.flatten(body.base_tree).filter(e => e.type === 'blob').map(e => [e.path, this.blobs.get(e.sha)]));
-      for (const entry of body.tree) { if (entry.sha === null) files.delete(entry.path); else files.set(entry.path, this.blobs.get(entry.sha)); }
-      const sha = await this.tree(files); return response({ sha }, 201);
-    }
-    if (route === '/git/commits') {
-      const sha = digest(body); const files = new Map(this.flatten(body.tree).filter(e => e.type === 'blob').map(e => [e.path, this.blobs.get(e.sha)]));
-      this.commits.set(sha, { tree: { sha: body.tree }, parents: body.parents.map(sha => ({ sha })), files }); return response({ sha }, 201);
-    }
-    if (route === '/git/refs/heads/main') {
-      assert.equal(body.force, false);
-      if (this.race) { this.race = false; const next = new Map(this.commits.get(this.head).files); next.set('other.txt', enc('another writer')); await this.advance(next); }
-      if (this.commits.get(body.sha).parents[0].sha !== this.head) return response({ message: 'Not fast forward' }, 422);
-      this.head = body.sha;
-      if (this.loseAcknowledgement) { this.loseAcknowledgement = false; throw Error('Connection dropped after update'); }
-      return response({ object: { sha: this.head } });
-    }
-    throw Error('Unexpected fake route: ' + route);
-  };
-}
-async function fixture(files = new Map()) {
-  const server = new FakeGitHub(); const root = new Map([['README.md', enc('keep outside project')], ...[...files].map(([p,b]) => [rootPath(p), b])]);
-  await server.advance(root); const client = new GitHubProject(config, 'fake-session-token', server.request); return { server, client };
-}
 
 test('Git hashes and binary base64 preserve Unicode and font/PDF bytes', async () => {
   const bytes = enc('Tiếng Việt ă â đ ê ô ơ ư');

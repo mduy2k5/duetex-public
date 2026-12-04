@@ -8,7 +8,8 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { unzipSync, zipSync } from 'fflate';
 import * as pdfjs from 'pdfjs-dist';
 import { GitHubProject, configKey, normalizeConfig, parseRepoUrl, projectFromSnapshot } from './github-sync.js';
-import { draftRecord } from './draft-storage.js';
+import { draftRecord, checkpointRecord } from './draft-storage.js';
+import { ReportSync, prepareSyncSession, describeChanges, initialLocalFiles } from './report-sync.js';
 import { cancelPdfRender, replacePdfDocument } from './pdf-preview.js';
 import { versionedAssetName } from './asset-version.js';
 const APP_VERSION = __APP_VERSION__;
@@ -112,9 +113,14 @@ let swRegistration;
 let lastMetrics = null;
 const editability = new Compartment();
 let gitClient = null;
-let gitBase = null;
+let syncCheckpoint = null;
+let reportSync = null;
+let pendingRemote = null;
+let pendingKeepRemoteOnly = true;
+let applyingSync = false;
+let historyHead = null;
 let gitBusy = false;
-const emptyGitConfig = () => ({ owner: '', repo: '', branch: 'main', folder: 'reports/latex_20261203', includeFonts: false });
+const emptyGitConfig = () => ({ owner: '', repo: '', branch: 'main', folder: '', includeFonts: false });
 let gitConfig = emptyGitConfig();
 
 function showToast(message) { clearTimeout(toastTimer); $('toast').textContent = message; $('toast').hidden = false; toastTimer = setTimeout(() => $('toast').hidden = true, 6000); }
@@ -133,7 +139,7 @@ function stale() {
   $('dirty-dot').hidden = true;
   if (pdfBytes) { $('pdf-status').textContent = 'Có thay đổi mới'; $('pdf-status').style.color = '#a1854d'; }
   scheduleSave();
-  if (gitClient) $('github-state').textContent = 'GitHub · Có thay đổi trên máy';
+  if (gitClient && !applyingSync) reportSync?.markEdited();
 }
 function flushEditor() { if (editor && editorPath) { files.set(editorPath, encoder.encode(editor.state.doc.toString())); editorStates.set(editorPath, editor.state); } }
 function renderTree() {
@@ -213,7 +219,7 @@ async function dbRead() {
 async function save() {
   if (!database) return false;
   try {
-    const data = draftRecord({ files, active, main, engine });
+    const data = draftRecord({ files, active, main, engine, syncCheckpoint });
     await new Promise((resolve, reject) => { const tx = database.transaction('projects', 'readwrite'); tx.objectStore('projects').put(data, 'draft'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
     $('save-status').textContent = 'Đã lưu trên máy';
     return true;
@@ -261,7 +267,7 @@ async function importFiles(selected, fontsOnly = false) {
     active = replacesProject ? main : safePath(incoming[0][0]);
     if (!files.has(active)) active = main;
     stale(); openFile(active); showToast(`Đã nhập ${incoming.length} tệp${fontsOnly ? '. Dùng Path=fonts/ trong fontspec.' : '.'}`);
-    if (replacesProject) { gitBase = null; $('project-title').textContent = selected[0].name.replace(/\.zip$/i, ''); scheduleSave(); }
+    if (replacesProject) { resetSyncLink(); $('project-title').textContent = selected[0].name.replace(/\.zip$/i, ''); scheduleSave(); }
   } catch (error) { showToast(error.message); }
 }
 function download(name, bytes, type = 'application/octet-stream') {
@@ -274,6 +280,8 @@ function setBusy(value) {
   $('git-save').disabled = value || gitBusy || !gitClient;
   $('git-connect').disabled = value || gitBusy;
   $('git-disconnect').disabled = value || gitBusy || !gitClient;
+  for (const id of ['git-initialize', 'git-review', 'git-refresh-history']) $(id).disabled = value || gitBusy || !gitClient;
+  $('git-restore-backup').disabled = value || gitBusy;
 }
 function logsVisible(value) { $('logs-panel').hidden = !value; $('toggle-logs').setAttribute('aria-expanded', String(value)); }
 function showLog(text) { log = text || ''; $('compile-log').textContent = log || 'Chưa có nhật ký.'; }
@@ -426,7 +434,7 @@ $('file-form').onsubmit = event => {
   try { const path = safePath($('new-file-name').value.trim()); if (!textExtensions.test(path)) throw Error('Tạo tệp .tex, .bib, .bst, .sty hoặc .cls.'); if (files.has(path)) throw Error('Tên tệp đã tồn tại.'); flushEditor(); files.set(path, new Uint8Array()); $('file-dialog').close(); $('new-file-name').value = ''; stale(); openFile(path); } catch (error) { showToast(error.message); }
 };
 $('delete-file').onclick = () => { if (active === main || !confirm(`Xóa ${active}? Bạn có thể giữ lại bằng cách xuất ZIP trước.`)) return; editorPath = null; files.delete(active); editorStates.delete(active); active = main; stale(); openFile(active); };
-$('load-sample').onclick = () => { if (!confirm('Thay bản thảo hiện tại bằng mẫu? Hãy xuất ZIP trước nếu cần giữ nội dung cũ.')) return; gitBase = null; editorPath = null; editorStates.clear(); files = newProject(); main = active = 'main.tex'; engine = 'xelatex'; $('engine').value = engine; $('project-title').textContent = 'Một ý tưởng bắt đầu ở đây'; stale(); openFile(main); };
+$('load-sample').onclick = () => { if (!confirm('Thay bản thảo hiện tại bằng mẫu? Hãy xuất ZIP trước nếu cần giữ nội dung cũ.')) return; resetSyncLink(); editorPath = null; editorStates.clear(); files = newProject(); main = active = 'main.tex'; engine = 'xelatex'; $('engine').value = engine; $('project-title').textContent = 'Một ý tưởng bắt đầu ở đây'; stale(); openFile(main); };
 $('show-about').onclick = () => $('about-dialog').showModal(); $('close-about').onclick = () => $('about-dialog').close();
 $('persist-storage').onclick = async () => { try { const granted = await navigator.storage?.persist?.(); showToast(granted ? 'Trình duyệt đã cấp lưu trữ bền vững. Bạn vẫn nên sao lưu ZIP.' : 'Trình duyệt chưa cấp lưu trữ bền vững. Hãy xuất ZIP để sao lưu.'); } catch { showToast('Không yêu cầu được lưu trữ bền vững.'); } };
 navigator.serviceWorker?.addEventListener('message', ({ data }) => {
@@ -446,7 +454,9 @@ window.addEventListener('focus', () => { if (swRegistration && Date.now() - last
 window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); compile(); } });
 window.addEventListener('resize', () => { if (pdfDocument) renderPage().catch(() => {}); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushEditor(); save(); } });
-window.addEventListener('beforeunload', () => { worker?.terminate(); gitClient?.close(); });
+window.addEventListener('beforeunload', () => { worker?.terminate(); reportSync?.stop(); gitClient?.close(); });
+window.addEventListener('online', () => { reportSync?.run({ automatic: true }).catch(() => {}); });
+window.addEventListener('focus', () => { reportSync?.run({ automatic: true }).catch(() => {}); });
 
 function setGitBusy(value) {
   gitBusy = value; setBusy(busy);
@@ -461,15 +471,94 @@ function fillGitForm() {
   for (const key of ['branch', 'folder']) $(`git-${key}`).value = gitConfig[key];
   $('git-fonts').checked = gitConfig.includeFonts;
 }
+function readLocalProject() { flushEditor(); return { files: new Map([...files].map(([p,b]) => [p,b.slice()])), metadata: { main, engine } }; }
+function sameBytes(a, b) { return !!a && !!b && a.length === b.length && a.every((byte, i) => byte === b[i]); }
+function resetSyncLink() { syncCheckpoint = null; pendingRemote = null; reportSync?.resetBase(); $('sync-initial-choice').hidden = true; }
+function timeLabel(value) {
+  const date = new Date(value);
+  return value && Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date) : '—';
+}
 async function acceptGitSnapshot(snapshot) {
+  flushEditor();
   const project = projectFromSnapshot(snapshot, { main });
   if (!gitConfig.includeFonts) for (const [path, bytes] of files) if (/\.(ttf|otf|ttc)$/i.test(path)) project.files.set(path, bytes);
-  editorPath = null; editorStates.clear(); files = project.files; main = active = project.main; engine = project.engine; $('engine').value = engine;
-  gitBase = { head: snapshot.head, index: snapshot.index, configKey: snapshot.configKey };
+  const changedPaths = [...new Set([...files.keys(), ...project.files.keys()])].filter(path => !sameBytes(files.get(path), project.files.get(path)));
+  const changed = changedPaths.length || main !== project.main || engine !== project.engine;
+  if (changed) {
+    const keepActive = project.files.has(active) && sameBytes(files.get(active), project.files.get(active));
+    for (const path of changedPaths) editorStates.delete(path);
+    if (!keepActive) editorPath = null;
+    files = project.files; main = project.main; engine = project.engine; $('engine').value = engine;
+    applyingSync = true;
+    try { stale(); if (keepActive) renderTree(); else { active = files.has(active) ? active : main; await openFile(active); } }
+    finally { applyingSync = false; }
+  }
   $('project-title').textContent = `${gitConfig.repo} / ${gitConfig.folder}`;
-  stale(); await openFile(main); await save();
-  $('github-state').textContent = `GitHub · ${snapshot.head.slice(0, 7)}`;
-  if (!files.has('fonts/times.ttf') && new TextDecoder().decode(files.get(main)).includes('Path=fonts/')) showToast('Báo cáo dùng font riêng. Nhập các tệp font trên máy này trước khi biên dịch.');
+  if (changed && !files.has('fonts/times.ttf') && new TextDecoder().decode(files.get(main)).includes('Path=fonts/')) showToast('Báo cáo dùng font riêng. Nhập các tệp font trên máy này trước khi biên dịch.');
+}
+async function storeCheckpoint(value) {
+  syncCheckpoint = checkpointRecord(value);
+  if (!await save()) throw Error('Chưa lưu được mốc đồng bộ trên máy. Hãy xuất ZIP để giữ bản đang soạn.');
+}
+function renderSyncState(state) {
+  const labels = { ready: 'Sẵn sàng đồng bộ', dirty: 'Có thay đổi trên máy', syncing: 'Đang đồng bộ…', current: 'Đã ở bản mới nhất', saved: 'Đã lưu phiên bản mới', updated: 'Đã nhận bản mới nhất', choose: 'Cần chọn bản để bắt đầu', conflict: 'Tạm dừng: cần đối chiếu xung đột', error: 'Chưa đồng bộ được' };
+  const label = labels[state.phase] || state.phase;
+  $('sync-status').textContent = label;
+  $('github-state').textContent = `GitHub · ${label}`;
+  $('sync-last-check').textContent = timeLabel(state.lastChecked);
+  if (state.lastSaved) $('sync-last-save').textContent = timeLabel(state.lastSaved);
+  $('sync-last-version').textContent = state.head?.slice(0, 7) || '—';
+  if (state.error) { showGitError(state.error.message); if (state.phase === 'conflict') showToast('Đã dừng tự đồng bộ để giữ các bản sửa. Mở GitHub để đối chiếu.'); }
+  else if (state.phase !== 'dirty') gitNotice(label);
+  if (state.head && ['saved', 'updated', 'current'].includes(state.phase) && state.head !== historyHead) refreshHistory().catch(() => {});
+}
+function createReportSync(client) {
+  const manager = new ReportSync({ client, getLocal: readLocalProject, applySnapshot: acceptGitSnapshot, persistCheckpoint: storeCheckpoint, onState: renderSyncState, onBusy: setGitBusy, isBusy: () => busy || gitBusy });
+  manager.setAuto($('sync-auto').checked, $('sync-interval').value);
+  return manager;
+}
+function showInitialChoice(prepared) {
+  pendingRemote = prepared.remote;
+  pendingKeepRemoteOnly = prepared.preserveRemoteOnly !== false;
+  $('sync-initial-choice').hidden = false;
+  $('sync-initial-description').textContent = prepared.mode === 'empty' ? 'Thư mục đích chưa có báo cáo. Bạn có thể tạo phiên bản đầu từ bản đang soạn.' : !pendingKeepRemoteOnly ? 'Đối chiếu các khác biệt dưới đây rồi chọn bản sẽ dùng. Lưu bản trên máy sẽ áp dụng cả các thay đổi và xóa tệp đã liệt kê, tạo một commit mới.' : 'Bản trên máy khác bản GitHub và chưa có mốc đối chiếu hợp lệ. Chọn mở bản mới nhất hoặc chủ động lưu bản trên máy thành phiên bản mới. Tệp chỉ có trên GitHub sẽ được giữ trong lần lưu khởi tạo.';
+  $('sync-remote-head').textContent = `Bản GitHub đang đối chiếu: ${prepared.remote.head.slice(0, 7)}`;
+  $('sync-changes').replaceChildren();
+  const kind = { add: 'Thêm', edit: 'Đổi', delete: 'Bỏ' };
+  for (const change of prepared.changes.slice(0, 12)) { const li = document.createElement('li'); li.textContent = `${change.kind === 'delete' && pendingKeepRemoteOnly ? 'Giữ trên GitHub' : kind[change.kind]}: ${change.path}`; $('sync-changes').append(li); }
+  if (prepared.changes.length > 12) { const li = document.createElement('li'); li.textContent = `… và ${prepared.changes.length - 12} tệp khác.`; $('sync-changes').append(li); }
+  gitNotice('Chọn bản để bắt đầu đồng bộ. Các lần sau sẽ tiếp tục từ mốc đã xác minh.');
+}
+async function prepareLinkedDraft() {
+  const prepared = await prepareSyncSession(gitClient, readLocalProject(), syncCheckpoint);
+  $('sync-destination').textContent = `${gitConfig.owner}/${gitConfig.repo} · ${gitConfig.branch} · ${gitConfig.folder}`;
+  if (prepared.base) {
+    pendingRemote = null; $('sync-initial-choice').hidden = true;
+    reportSync.setBase(prepared.base); await storeCheckpoint(prepared.base);
+    gitNotice(prepared.mode === 'resumed' ? 'Đã khôi phục mốc đồng bộ sau khi xác minh commit. Bạn có thể đồng bộ ngay hoặc để tự động theo chu kỳ.' : 'Bản trên máy khớp GitHub. Đã sẵn sàng đồng bộ.');
+  } else showInitialChoice(prepared);
+  await refreshHistory().catch(error => { $('git-history').textContent = error.message; });
+  return prepared;
+}
+async function backupLocalDraft() {
+  if (!database) throw Error('Chưa có lưu trữ local. Hãy xuất ZIP trước khi thay bản thảo.');
+  const record = draftRecord({ files, active, main, engine, syncCheckpoint });
+  await new Promise((resolve, reject) => { const tx = database.transaction('projects', 'readwrite'); tx.objectStore('projects').put(record, 'draft-before-sync'); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+}
+async function refreshHistory() {
+  const client = gitClient;
+  if (!client) return;
+  const entries = await client.history();
+  if (client !== gitClient) return;
+  historyHead = reportSync?.base?.head || null;
+  $('git-history').replaceChildren();
+  for (const entry of entries) {
+    const li = document.createElement('li');
+    const link = document.createElement('a'); link.href = `https://github.com/${gitConfig.owner}/${gitConfig.repo}/commit/${entry.sha}`; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = `${timeLabel(entry.date)} · ${entry.sha.slice(0, 7)}`;
+    const message = document.createElement('span'); message.textContent = entry.message;
+    li.append(link, message); $('git-history').append(li);
+  }
+  if (!entries.length) { const li = document.createElement('li'); li.textContent = 'Chưa có lịch sử ở thư mục này.'; $('git-history').append(li); }
 }
 $('show-github').onclick = () => { fillGitForm(); $('git-dialog').showModal(); };
 $('close-git').onclick = () => $('git-dialog').close();
@@ -479,47 +568,82 @@ $('git-form').onsubmit = async event => {
   try {
     const config = normalizeConfig({ ...parseRepoUrl($('git-url').value), branch: $('git-branch').value, folder: $('git-folder').value, includeFonts: $('git-fonts').checked });
     candidate = new GitHubProject(config, $('git-token').value);
-    $('git-token').value = ''; setGitBusy(true); gitNotice('Đang kiểm tra quyền truy cập repo private…');
+    $('git-token').value = ''; setGitBusy(true); gitNotice('Đang kết nối và kiểm tra bản mới nhất…');
     await candidate.assertPrivate();
-    gitClient?.close(); gitClient = candidate; gitConfig = config;
-    if (gitBase?.configKey !== configKey(config)) gitBase = null;
-    $('github-state').textContent = 'GitHub · Đã kết nối';
-    gitNotice('Đã kết nối. Mở báo cáo từ GitHub hoặc lưu bản đang soạn vào thư mục chưa có báo cáo.'); scheduleSave();
-  } catch (error) { candidate?.close(); showGitError(error.message); }
+    reportSync?.stop(); gitClient?.close(); gitClient = candidate; gitConfig = config; historyHead = null;
+    reportSync = createReportSync(candidate);
+    await prepareLinkedDraft();
+  } catch (error) { if (candidate !== gitClient) candidate?.close(); showGitError(error.message); }
   finally { $('git-token').value = ''; setGitBusy(false); }
 };
-$('git-disconnect').onclick = () => { gitClient?.close(); gitClient = null; gitBase = null; gitConfig = emptyGitConfig(); fillGitForm(); $('git-token').value = ''; $('project-title').textContent = 'Bản thảo trên máy'; $('github-state').textContent = 'GitHub · Chưa kết nối'; gitNotice('Đã quên URL và token của phiên. Bản thảo vẫn lưu trên máy.'); setBusy(busy); };
+$('git-disconnect').onclick = () => { reportSync?.stop(); reportSync = null; gitClient?.close(); gitClient = null; pendingRemote = null; gitConfig = emptyGitConfig(); historyHead = null; fillGitForm(); $('git-token').value = ''; $('project-title').textContent = 'Bản thảo trên máy'; $('github-state').textContent = 'GitHub · Chưa kết nối'; $('sync-destination').textContent = 'Chưa kết nối'; $('sync-initial-choice').hidden = true; $('git-history').replaceChildren(); gitNotice('Đã quên URL và token. Mốc hash vẫn được giữ để đối chiếu khi bạn kết nối lại.'); setBusy(busy); };
 $('git-pull').onclick = async () => {
   if (gitBusy || busy || !gitClient) return;
   flushEditor();
-  if (!confirm('Mở bản GitHub sẽ thay bản đang soạn trên trình duyệt. Hãy Xuất ZIP trước nếu cần giữ các sửa đổi trên máy. Tiếp tục?')) return;
+  if (!confirm('Mở bản GitHub mới nhất sẽ thay bản đang soạn. Ứng dụng sẽ giữ một bản dự phòng trên máy để bạn khôi phục. Tiếp tục?')) return;
   try {
-    setGitBusy(true); gitNotice('Đang tải báo cáo từ repo private…');
-    const snapshot = await gitClient.read();
-    projectFromSnapshot(snapshot); // Validate before replacing any local data.
-    await acceptGitSnapshot(snapshot); gitNotice('Đã mở bản GitHub. Bạn có thể sửa, biên dịch và lưu lại.');
-    $('git-dialog').close();
+    setGitBusy(true); gitNotice('Đang tải bản mới nhất…'); await backupLocalDraft();
+    const snapshot = await gitClient.read(); projectFromSnapshot(snapshot);
+    await acceptGitSnapshot(snapshot); reportSync.setBase(snapshot); await storeCheckpoint(snapshot);
+    pendingRemote = null; $('sync-initial-choice').hidden = true;
+    gitNotice('Đã mở bản mới nhất và bật đồng bộ theo thiết lập.'); await refreshHistory(); $('git-dialog').close();
   } catch (error) { showGitError(error.message); }
   finally { setGitBusy(false); }
 };
 $('git-save').onclick = async () => {
   if (gitBusy || busy || !gitClient) return;
-  flushEditor();
   try {
-    setGitBusy(true); gitNotice('Đang kiểm tra thay đổi và lưu lên GitHub…');
-    const snapshot = await gitClient.save(new Map([...files].map(([p,b]) => [p,b.slice()])), { main, engine }, gitBase, $('git-commit-message').value);
-    await acceptGitSnapshot(snapshot);
-    const message = snapshot.changed ? `Đã lưu lên GitHub · ${snapshot.head.slice(0, 7)}` : 'Đã đồng bộ; không có thay đổi cần commit.';
-    gitNotice(message); showToast(message);
+    if (!reportSync?.base) { setGitBusy(true); await prepareLinkedDraft(); setGitBusy(false); if (!reportSync?.base) { $('git-dialog').showModal(); return; } }
+    const result = await reportSync.run({ message: $('git-commit-message').value.trim() ? `${$('git-commit-message').value.trim()} · ${new Date().toISOString()}` : undefined });
+    if (result?.changed) showToast('Đã lưu phiên bản mới lên GitHub.');
+    else if (result?.current) showToast('Đã kiểm tra: báo cáo đang ở bản mới nhất.');
   } catch (error) { showGitError(error.message); if (!$('git-dialog').open) $('git-dialog').showModal(); }
+  finally { if (!reportSync?.running) setGitBusy(false); }
+};
+$('git-initialize').onclick = async () => {
+  if (gitBusy || busy || !gitClient || !pendingRemote) return;
+  try {
+    setGitBusy(true); await backupLocalDraft();
+    if (pendingKeepRemoteOnly) { files = initialLocalFiles(files, pendingRemote); renderTree(); }
+    reportSync.setBase(pendingRemote); await storeCheckpoint(pendingRemote);
+    pendingRemote = null; $('sync-initial-choice').hidden = true;
+    setGitBusy(false);
+    await reportSync.run({ message: `Save local report as new version · ${new Date().toISOString()}` });
+  } catch (error) { showGitError(error.message); }
+  finally { if (!reportSync?.running) setGitBusy(false); }
+};
+$('git-refresh-history').onclick = () => refreshHistory().catch(error => showGitError(error.message));
+$('git-review').onclick = async () => {
+  if (busy || gitBusy || !gitClient) return;
+  try {
+    setGitBusy(true);
+    const remote = await gitClient.read(); const local = readLocalProject();
+    const candidate = await gitClient.localSnapshot(local.files, local.metadata);
+    reportSync.pauseForReview();
+    showInitialChoice({ mode: Object.keys(remote.index).length ? 'choose' : 'empty', remote, preserveRemoteOnly: false, changes: describeChanges(candidate.index, remote.index) });
+  } catch (error) { showGitError(error.message); }
   finally { setGitBusy(false); }
+};
+for (const id of ['sync-auto', 'sync-interval']) $(id).onchange = () => reportSync?.setAuto($('sync-auto').checked, $('sync-interval').value);
+$('git-restore-backup').onclick = async () => {
+  if (busy || gitBusy || !database) return;
+  try {
+    const backup = await new Promise((resolve, reject) => { const tx = database.transaction('projects'); const req = tx.objectStore('projects').get('draft-before-sync'); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+    if (!backup?.files?.length) { showToast('Chưa có bản dự phòng trước đồng bộ.'); return; }
+    if (!confirm('Khôi phục bản dự phòng trên máy? Hãy xuất ZIP nếu muốn giữ riêng bản đang mở.')) return;
+    const restored = new Map(backup.files.map(([path, bytes]) => [safePath(path), new Uint8Array(bytes)]));
+    if (restored.size > 300 || totalSize(restored) > MAX_TOTAL || !restored.has(backup.main)) throw Error('Bản dự phòng không hợp lệ.');
+    reportSync?.resetBase(); pendingRemote = null; syncCheckpoint = checkpointRecord(backup.syncCheckpoint);
+    editorPath = null; editorStates.clear(); files = restored; main = active = backup.main; engine = ['xelatex', 'pdflatex', 'lualatex'].includes(backup.engine) ? backup.engine : 'xelatex'; $('engine').value = engine;
+    stale(); await openFile(main); await save();
+    gitNotice('Đã khôi phục bản trên máy. Bấm Đồng bộ ngay để xác minh lại mốc trước khi lưu.');
+  } catch (error) { showGitError(error.message); }
 };
 
 async function start() {
-  try { database = await openDatabase(); const saved = await dbRead(); if (saved?.files?.length) { const restored = new Map(saved.files.map(([path, bytes]) => [safePath(path), new Uint8Array(bytes)])); if (restored.size > 300 || totalSize(restored) > MAX_TOTAL) throw Error('Bản thảo đã lưu vượt giới hạn.'); files = restored; main = saved.main && files.has(saved.main) ? saved.main : [...files.keys()].find(p => /\.tex$/i.test(p)); active = saved.active && files.has(saved.active) ? saved.active : main; engine = ['xelatex', 'pdflatex', 'lualatex'].includes(saved.engine) ? saved.engine : 'xelatex'; $('engine').value = engine; } } catch (error) { showToast(`Chưa khôi phục được lưu trữ: ${error.message}`); }
+  try { database = await openDatabase(); const saved = await dbRead(); if (saved?.files?.length) { const restored = new Map(saved.files.map(([path, bytes]) => [safePath(path), new Uint8Array(bytes)])); if (restored.size > 300 || totalSize(restored) > MAX_TOTAL) throw Error('Bản thảo đã lưu vượt giới hạn.'); files = restored; main = saved.main && files.has(saved.main) ? saved.main : [...files.keys()].find(p => /\.tex$/i.test(p)); active = saved.active && files.has(saved.active) ? saved.active : main; engine = ['xelatex', 'pdflatex', 'lualatex'].includes(saved.engine) ? saved.engine : 'xelatex'; syncCheckpoint = checkpointRecord(saved.syncCheckpoint); $('engine').value = engine; } } catch (error) { showToast(`Chưa khôi phục được lưu trữ: ${error.message}`); }
   await openFile(active); $('save-status').textContent = 'Đã lưu trên máy';
-  // Rewrite legacy drafts through the allowlist, dropping any connection
-  // config/base saved by older versions without removing document contents.
+  // Keep only document data and a revalidated hash checkpoint, never URL/token.
   await save();
   fillGitForm(); setBusy(false);
   ensureServiceWorker().catch(error => { status('Chưa sẵn sàng biên dịch', 'error'); showToast(error.message); });

@@ -1,3 +1,4 @@
+import { checkpointRecord } from './draft-storage.js';
 const MAX_BYTES = 150 * 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
 const META = '.duetex.json';
@@ -12,7 +13,7 @@ export function parseRepoUrl(value) {
   let parts;
   try { parts = url.pathname.replace(/\/$/, '').split('/').slice(1).map(decodeURIComponent); } catch { throw Error('URL repo không hợp lệ.'); }
   if (parts.length !== 2) throw Error('Nhập URL repo; chọn nhánh và thư mục trong các ô bên dưới.');
-  const config = normalizeConfig({ owner: parts[0], repo: parts[1].replace(/\.git$/, '') });
+  const config = normalizeConfig({ owner: parts[0], repo: parts[1].replace(/\.git$/, ''), folder: 'url-validation' });
   return { owner: config.owner, repo: config.repo };
 }
 
@@ -27,11 +28,12 @@ export function normalizeConfig(config) {
   if (!/^[\w-]+$/.test(owner || '') || !/^[\w.-]+$/.test(repo || '') || repo === '.' || repo === '..') throw Error('Nhập owner và tên repo GitHub hợp lệ.');
   safeRepoPath(branch);
   if (branch.includes('..') || branch.includes('@{') || /[ ~^?*\[\]]/.test(branch) || branch.endsWith('.lock')) throw Error('Tên nhánh không hợp lệ.');
-  const folder = safeRepoPath(config.folder?.trim().replace(/\/$/, '') || 'reports/latex_20261203');
+  const folder = safeRepoPath(config.folder?.trim().replace(/\/$/, ''));
   return { owner, repo, branch, folder, includeFonts: !!config.includeFonts };
 }
 export function configKey(config) { const c = normalizeConfig(config); return JSON.stringify([c.owner.toLowerCase(), c.repo.toLowerCase(), c.branch, c.folder, c.includeFonts]); }
 export function isTracked(path, config) { return (path === META || EXTENSIONS.test(path)) && (config.includeFonts || !FONT.test(path)); }
+export function equalIndices(a, b) { const keys = Object.keys(a); return keys.length === Object.keys(b).length && keys.every(path => a[path] === b[path]); }
 export async function blobSha(bytes) {
   const header = utf8.encode(`blob ${bytes.length}\0`);
   const payload = new Uint8Array(header.length + bytes.length); payload.set(header); payload.set(bytes, header.length);
@@ -86,7 +88,7 @@ export class GitHubProject {
       if (!response.ok) {
         const status = response.status;
         const detail = status === 401 ? 'Token hết hạn hoặc không hợp lệ.' : status === 403 ? 'Thiếu quyền, nhánh bị bảo vệ hoặc đã chạm hạn mức API.' : status === 404 ? 'Không tìm thấy repo/nhánh, hoặc token chưa có quyền truy cập.' : status === 409 || status === 422 ? 'Nhánh có thể vừa thay đổi hoặc quy tắc repo từ chối commit. Hãy thử lưu lại; bản trên máy vẫn được giữ.' : 'Thử lại sau; bản trên máy vẫn được giữ.';
-        throw new GitHubResponseError(`GitHub HTTP ${status}. ${detail}`);
+        throw Object.assign(new GitHubResponseError(`GitHub HTTP ${status}. ${detail}`), { status });
       }
       try { return await response.json(); }
       catch (error) {
@@ -110,10 +112,18 @@ export class GitHubProject {
     if (repo.private !== true) throw Error('Repo báo cáo phải là private. Ứng dụng không lưu báo cáo vào repo public.');
   }
   refRoute(plural = false) { return `/git/${plural ? 'refs' : 'ref'}/heads/${this.config.branch.split('/').map(encodeURIComponent).join('/')}`; }
-  async read() {
+  async getHead() {
     await this.assertPrivate();
     const ref = await this.api(this.refRoute());
-    const head = ref.object.sha;
+    return ref.object.sha;
+  }
+  async read() { return this.#readCommit(await this.getHead(), true); }
+  async readAt(head, { loadFiles = true } = {}) {
+    await this.assertPrivate();
+    return this.#readCommit(head, loadFiles);
+  }
+  async #readCommit(head, loadFiles) {
+    if (!/^[a-f0-9]{40}$/.test(head)) throw Error('Mã commit GitHub không hợp lệ.');
     const commit = await this.api(`/git/commits/${head}`);
     const tree = commit.tree.sha;
     let folderTree = tree;
@@ -137,6 +147,8 @@ export class GitHubProject {
     }
     const files = new Map(), index = {};
     for (const entry of entries) {
+      index[entry.path] = entry.sha;
+      if (!loadFiles) continue;
       let bytes = this.#blobs.get(entry.sha);
       if (!bytes) {
         const blob = await this.api(`/git/blobs/${entry.sha}`);
@@ -145,12 +157,26 @@ export class GitHubProject {
         if (bytes.length !== entry.size || await blobSha(bytes) !== entry.sha) throw Error('Nội dung blob không khớp hash GitHub.');
         this.#blobs.set(entry.sha, bytes);
       }
-      files.set(entry.path, bytes.slice()); index[entry.path] = entry.sha;
+      files.set(entry.path, bytes.slice());
     }
     return { head, tree, files, index, configKey: configKey(this.config) };
   }
-  async save(files, metadata, base, message = 'Update LaTeX report') {
-    if (base && base.configKey !== configKey(this.config)) throw Error('Bản đồng bộ gốc thuộc repo/thư mục khác.');
+  async restoreCheckpoint(value, latest) {
+    const checkpoint = checkpointRecord(value);
+    if (!checkpoint) return null;
+    let snapshot;
+    try { snapshot = latest?.head === checkpoint.head ? latest : await this.readAt(checkpoint.head, { loadFiles: false }); }
+    catch (error) { if (error.status === 404 || error.status === 422) return null; throw error; }
+    return equalIndices(snapshot.index, checkpoint.index) ? { head: snapshot.head, index: snapshot.index, configKey: configKey(this.config) } : null;
+  }
+  async history() {
+    await this.assertPrivate();
+    const query = new URLSearchParams({ sha: this.config.branch, path: this.config.folder, per_page: '10' });
+    const commits = await this.api(`/commits?${query}`);
+    if (!Array.isArray(commits)) throw Error('GitHub trả lịch sử không hợp lệ.');
+    return commits.filter(c => /^[a-f0-9]{40}$/.test(c.sha || '')).map(c => ({ sha: c.sha, message: String(c.commit?.message || '').split('\n')[0].slice(0, 200), date: c.commit?.committer?.date || c.commit?.author?.date || null, author: String(c.commit?.author?.name || '') }));
+  }
+  async localSnapshot(files, metadata) {
     const localFiles = new Map([...files].filter(([path]) => isTracked(path, this.config)));
     if (!localFiles.has(metadata.main) || !/\.tex$/i.test(metadata.main)) throw Error('Chọn tệp .tex chính trước khi lưu.');
     localFiles.set(META, utf8.encode(JSON.stringify({ version: 1, main: safeRepoPath(metadata.main), engine: metadata.engine }, null, 2) + '\n'));
@@ -161,6 +187,11 @@ export class GitHubProject {
       if (bytes.length > MAX_FILE || (size += bytes.length) > MAX_BYTES) throw Error('Dự án vượt giới hạn 20 MiB/tệp hoặc 150 MiB tổng.');
       localIndex[path] = await blobSha(bytes);
     }
+    return { files: localFiles, index: localIndex };
+  }
+  async save(files, metadata, base, message = 'Update LaTeX report') {
+    if (base && base.configKey !== configKey(this.config)) throw Error('Bản đồng bộ gốc thuộc repo/thư mục khác.');
+    const { files: localFiles, index: localIndex } = await this.localSnapshot(files, metadata);
     const remote = await this.read();
     if (!base && Object.keys(remote.index).length) throw Error('Thư mục đã có báo cáo. Hãy mở bản GitHub trước; xuất ZIP để giữ bản đang soạn.');
     const merged = mergeIndices(base?.index || {}, localIndex, remote.index);
