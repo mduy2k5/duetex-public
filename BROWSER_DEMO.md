@@ -20,6 +20,7 @@ Mở URL loopback được in ra (mặc định http://localhost:4174). Khi lấ
 - XeLaTeX mặc định; có pdfLaTeX, LuaLaTeX, BibTeX theo pipeline upstream.
 - Nhập nhiều tệp hoặc ZIP với cây thư mục; nhập font vào `fonts/`; tạo tệp, sửa, lưu trên máy, xuất ZIP.
 - Xem PDF bằng cuộn liên tục qua các trang; chỉ vẽ các trang gần vị trí đang xem để giảm bộ nhớ. Số trang cập nhật khi cuộn, có nhập số để nhảy trang, zoom và tải PDF/log. Giữ vị trí xem khi zoom hoặc biên dịch lại.
+- Kéo chọn/copy chữ PDF qua TextLayer của PDF.js; chọn chữ đồng thời đưa phần chọn ở editor về tệp/dòng nguồn bằng SyncTeX. Giữ focus/vùng chọn PDF cho Ctrl+C. Sau khi sửa mã cần biên dịch lại để cập nhật vị trí; không nhảy nguồn bằng dữ liệu đã cũ.
 - Nút hủy dừng Web Worker; giới hạn 5 phút khởi tạo, 10 phút biên dịch.
 - Bản GitHub Pages có mở/lưu GitHub private theo commit, gộp sửa đổi khác tệp và dừng khi có xung đột cùng tệp. Chưa có sửa chung từng phím hoặc Biber. Xem README để kết nối repo, quyền token và cách deploy Pages.
 - Không đưa tài liệu cá nhân vào bản build, engine hoặc source ZIP. Tài liệu nhập từ UI chỉ nằm trong RAM/IndexedDB của trình duyệt.
@@ -62,7 +63,9 @@ Mẫu đã kiểm chứng với các tệp trên máy thử:
 
 Các số đo phụ thuộc máy, nội dung và trạng thái cache; không phải cam kết tốc độ của luận văn thật. Font thử chỉ đọc từ máy, không nằm trong artifact/source ZIP.
 
-Đã mở UI local và bắt đầu khởi tạo compiler qua Service Worker. Kết nối công cụ trình duyệt bị ngắt trước khi xác nhận PDF trên UI. Kiểm tra đầy đủ trên browser về PDF.js, nhập ZIP/font, IndexedDB sau reload, hủy và cache offline **chưa hoàn tất**. Chưa thử luận văn đầy đủ, hai người dùng hoặc Git sync. Không thay thế bản Docker đang dùng.
+Đã mở UI local và bắt đầu khởi tạo compiler qua Service Worker. Kết nối công cụ trình duyệt bị ngắt trước khi xác nhận PDF trên UI. Kiểm tra đầy đủ trên browser về PDF.js, nhập ZIP/font, IndexedDB sau reload, hủy và cache offline **chưa hoàn tất**. Bộ engine đã kiểm tra thêm luận văn 80 trang dưới Node; luồng GitHub đã kiểm tra với API thật trên nhánh thử. Chưa xác nhận thao tác hai người trong browser. Không thay thế bản Docker đang dùng.
+
+Kiểm tra bổ sung chọn chữ/liên kết nguồn: mẫu hai trang nhiều tệp biên dịch bằng cả XeLaTeX, pdfLaTeX và LuaLaTeX; lấy tọa độ chữ từ PDF thật, đối chiếu với SyncTeX rồi chọn đúng tệp/dòng/cột trong CodeMirror state. TextLayer thật được render dưới adapter DOM/canvas Node, kiểm tra zoom, drag selection, giữ vùng chọn khi cuộn, hủy khi đang render và giữ PDF khi lớp chữ lỗi. Với luận văn 80 trang, lấy mẫu 277 đoạn chữ: 228 có vị trí trong tệp dự án, 168 khớp được chữ literal gần dòng nguồn. Các trường hợp còn lại gồm nội dung sinh tự động/macro và vị trí không có dữ liệu nguồn. Đây là kiểm tra khả năng định vị, không phải xác nhận thủ công toàn bộ ánh xạ. Dữ liệu luận văn chỉ nằm trong outputs local.
 
 ## Giấy phép và nguồn
 

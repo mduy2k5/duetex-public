@@ -1,0 +1,4 @@
+{
+  "report/main.tex": "\\documentclass{article}\n\\begin{document}\nMain source first paragraph with Alpha marker.\n\n\\input{chapter.tex}\n\\newpage\nMain source final paragraph with Omega marker.\n\\end{document}\n",
+  "report/chapter.tex": "\\section{Chapter heading}\nChapter source text with Beta marker.\n\nSecond chapter paragraph with Gamma marker.\n"
+}

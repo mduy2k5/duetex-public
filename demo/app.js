@@ -13,6 +13,7 @@ import { draftRecord, checkpointRecord } from './draft-storage.js';
 import { ReportSync, prepareSyncSession, describeChanges, initialLocalFiles } from './report-sync.js';
 import { replacePdfDocument } from './pdf-preview.js';
 import { ContinuousPdfPreview } from './pdf-scroll.js';
+import { parseSyncTex, resolveSourceLink } from './synctex.js';
 import { versionedAssetName } from './asset-version.js';
 const APP_VERSION = __APP_VERSION__;
 const BASE = new URL('./', import.meta.url);
@@ -102,6 +103,8 @@ let ticker;
 let log = '';
 let pdfBytes = null;
 let pdfDocument = null;
+let pdfSourceMap = null;
+let sourceNavigation = 0;
 let pageNumber = 1;
 let blobPreviewUrl;
 let fontPreview;
@@ -138,6 +141,7 @@ function stale() {
   sourceRevision++;
   $('dirty-dot').hidden = true;
   if (pdfBytes) { $('pdf-status').textContent = 'Có thay đổi mới'; $('pdf-status').style.color = '#a1854d'; }
+  if (pdfSourceMap) $('source-link-status').textContent = 'Biên dịch lại để cập nhật vị trí mã TeX';
   scheduleSave();
   if (gitClient && !applyingSync) reportSync?.markEdited();
 }
@@ -336,7 +340,7 @@ async function compile() {
   if (!main || !files.has(main)) { showToast('Dự án cần một tệp .tex chính.'); return; }
   if (totalSize() > MAX_TOTAL) { showToast('Dự án vượt 150 MiB. Hãy giảm dung lượng ảnh.'); return; }
   const id = ++sequence;
-  const revision = sourceRevision;
+  let revision = sourceRevision;
   const wasReady = workerReady;
   $('error-summary').hidden = true; showLog(''); setBusy(true);
   try {
@@ -345,6 +349,8 @@ async function compile() {
     const start = performance.now();
     ticker = setInterval(() => status(`Đang biên dịch ${main} · ${((performance.now() - start) / 1000).toFixed(0)} giây`, 'busy'), 1000);
     status(`Đang biên dịch ${main}…`, 'busy');
+    revision = sourceRevision;
+    const compileMain = main;
     const snapshot = [...files].map(([path, bytes]) => ({ path, bytes: bytes.slice().buffer }));
     const result = await new Promise((resolve, reject) => {
       compileDeferred = { resolve, reject };
@@ -357,6 +363,9 @@ async function compile() {
       const message = result.log?.split('\n').find(line => /^!|^.*(?:Error:|Fatal error)/.test(line)) || `Bộ TeX trả mã lỗi ${result.exitCode}. Mở nhật ký để xem chi tiết.`;
       throw Error(message);
     }
+    let nextSourceMap = null;
+    try { nextSourceMap = parseSyncTex(result.synctex, { paths: snapshot.map(f => f.path), main: compileMain, sourceRoot: result.sourceRoot }); }
+    catch { showToast('PDF vẫn xem được; chưa đọc được vị trí nguồn. Hãy biên dịch lại để dùng liên kết TeX.'); }
     const position = pdfPreview.position;
     const nextDocument = await replacePdfDocument(pdfjs.getDocument, { data: result.pdf.slice(), standardFontDataUrl: asset('pdf-fonts/'), wasmUrl: asset('pdf-wasm/'), isEvalSupported: false, useSystemFonts: false }, pdfDocument, async () => {
       if (id !== sequence) throw Error('Đã hủy cập nhật PDF.');
@@ -365,8 +374,10 @@ async function compile() {
     });
     if (id !== sequence) { await nextDocument.loadingTask.destroy(); return; }
     pdfDocument = nextDocument;
+    pdfSourceMap = nextSourceMap;
     pdfBytes = result.pdf.slice();
     compiledRevision = revision;
+    $('source-link-status').textContent = pdfSourceMap ? 'Chọn chữ trong PDF để xem mã TeX' : 'Chưa có dữ liệu liên kết TeX';
     $('empty-preview').hidden = true; $('pdf-pages').hidden = false; $('download-pdf').disabled = false;
     await pdfPreview.setDocument(pdfDocument, position);
     const seconds = (result.duration / 1000).toFixed(2);
@@ -385,6 +396,8 @@ async function compile() {
 }
 const pdfPreview = new ContinuousPdfPreview({
   scroll: $('pdf-scroll'), pages: $('pdf-pages'), getZoom: () => $('zoom').value,
+  createTextLayer: options => new pdfjs.TextLayer(options),
+  onSourceRequest: jumpToTex,
   onPageChange(number, total) {
     pageNumber = number;
     if (document.activeElement !== $('page-number')) $('page-number').value = number;
@@ -392,8 +405,20 @@ const pdfPreview = new ContinuousPdfPreview({
     $('page-label').textContent = `/ ${total}`;
     $('previous-page').disabled = number <= 1; $('next-page').disabled = number >= total;
   },
-  onError: error => showToast(`Không hiển thị được trang PDF: ${error.message}`),
+  onError: error => showToast(`PDF: ${error.message}`),
 });
+async function jumpToTex(hit) {
+  if (gitBusy) { showToast('Đợi đồng bộ hoàn tất rồi chọn vị trí trong PDF.'); return; }
+  const target = resolveSourceLink(pdfSourceMap, hit, { files, compiledRevision, sourceRevision });
+  if (target.reason) { $('source-link-status').textContent = target.reason === 'stale' ? 'Hãy biên dịch lại để cập nhật vị trí mã TeX' : 'Không tìm thấy dòng TeX cho vị trí này'; return; }
+  const request = ++sourceNavigation;
+  const selection = target.selection;
+  await openFile(target.path);
+  if (request !== sourceNavigation || compiledRevision !== sourceRevision || !editor) return;
+  // Do not focus the editor: that would clear the native PDF text selection.
+  editor.dispatch({ selection, effects: EditorView.scrollIntoView(selection.anchor, { y: 'center' }), userEvent: 'select.sync' });
+  $('source-link-status').textContent = `${target.path} · Dòng ${editor.state.doc.lineAt(selection.anchor).number}`;
+}
 
 $('compile').onclick = compile;
 $('cancel').onclick = () => { sequence++; resetWorker('Người dùng đã hủy.'); setBusy(false); status('Đã hủy · bản thảo vẫn được giữ trên máy'); showToast('Đã dừng worker. Lần sau sẽ dùng lại bộ TeX đã cache.'); };
