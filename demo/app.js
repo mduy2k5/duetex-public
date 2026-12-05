@@ -102,6 +102,7 @@ let timeoutId;
 let ticker;
 let log = '';
 let pdfBytes = null;
+let pdfFilename = 'document.pdf';
 let pdfDocument = null;
 let pdfSourceMap = null;
 let sourceNavigation = 0;
@@ -376,9 +377,11 @@ async function compile() {
     pdfDocument = nextDocument;
     pdfSourceMap = nextSourceMap;
     pdfBytes = result.pdf.slice();
+    pdfFilename = nameFor(compileMain).replace(/\.tex$/i, '.pdf');
     compiledRevision = revision;
     $('source-link-status').textContent = pdfSourceMap ? 'Chọn chữ trong PDF để xem mã TeX' : 'Chưa có dữ liệu liên kết TeX';
     $('empty-preview').hidden = true; $('pdf-pages').hidden = false; $('download-pdf').disabled = false;
+    $('download-pdf').title = `Lưu bản PDF đang hiển thị về máy · ${pdfFilename}`;
     await pdfPreview.setDocument(pdfDocument, position);
     const seconds = (result.duration / 1000).toFixed(2);
     lastMetrics = { ...lastMetrics, compileMs: Math.round(result.duration), pages: pdfDocument.numPages, bytes: pdfBytes.length, warm: wasReady };
@@ -427,7 +430,7 @@ $('file-input').onchange = event => { importFiles([...event.target.files]); even
 $('font-input').onchange = event => { importFiles([...event.target.files], true); event.target.value = ''; };
 $('download-file').onclick = () => { flushEditor(); download(nameFor(active), files.get(active)); };
 $('export-project').onclick = () => { flushEditor(); download('duetex-project.zip', zipSync(Object.fromEntries(files), { level: 4 }), 'application/zip'); };
-$('download-pdf').onclick = () => pdfBytes && download('document.pdf', pdfBytes, 'application/pdf');
+$('download-pdf').onclick = () => pdfBytes && download(pdfFilename, pdfBytes, 'application/pdf');
 $('download-log').onclick = () => download('compile.log', log, 'text/plain;charset=utf-8');
 $('toggle-logs').onclick = () => logsVisible($('logs-panel').hidden); $('close-logs').onclick = () => logsVisible(false);
 $('previous-page').onclick = () => pdfPreview.goTo(pageNumber - 1);
