@@ -9,6 +9,13 @@ export function initialLocalFiles(local, remote) {
   return new Map([...remote.files].filter(([path]) => path !== '.duetex.json').map(([path, bytes]) => [path, bytes.slice()]).concat([...local].map(([path, bytes]) => [path, bytes.slice()])));
 }
 
+export function assertNotStarterOverwrite(localIndex, baseIndex, main, starterSha) {
+  const existingReport = Object.keys(baseIndex).some(path => /\.tex$/i.test(path));
+  if (starterSha && localIndex[main] === starterSha && existingReport && baseIndex[main] !== starterSha) {
+    throw Error('Bản trên máy vẫn là tài liệu mẫu. Không lưu mẫu đè lên báo cáo đã có. Chọn Mở bản mới nhất trên GitHub để lấy báo cáo.');
+  }
+}
+
 // Reconnect never assumes that an existing remote folder is the base for an
 // unrelated local draft. A persisted hash checkpoint must match an immutable
 // commit in this newly entered repo/folder before it is adopted.
@@ -29,8 +36,8 @@ export async function prepareSyncSession(client, local, checkpoint, { starter } 
 }
 
 export class ReportSync {
-  constructor({ client, getLocal, applySnapshot, persistCheckpoint, onState = () => {}, onBusy = () => {}, isBusy = () => false, now = Date.now }) {
-    Object.assign(this, { client, getLocal, applySnapshot, persistCheckpoint, onState, onBusy, isBusy, now });
+  constructor({ client, getLocal, applySnapshot, persistCheckpoint, starter = null, onState = () => {}, onBusy = () => {}, isBusy = () => false, now = Date.now }) {
+    Object.assign(this, { client, getLocal, applySnapshot, persistCheckpoint, starter, onState, onBusy, isBusy, now });
     this.base = null; this.running = false; this.active = true; this.paused = false;
     this.lastChecked = 0; this.lastSaved = 0;
   }
@@ -64,6 +71,10 @@ export class ReportSync {
         if (head === this.base.head) { this.emit('current'); return { changed: false, current: true }; }
         result = await this.client.read();
       } else {
+        if (this.starter) {
+          const template = await this.client.localSnapshot(this.starter.files, this.starter.metadata);
+          assertNotStarterOverwrite(candidate.index, this.base.index, local.metadata.main, template.index[this.starter.metadata.main]);
+        }
         const stamp = new Date(this.now()).toISOString();
         result = await this.client.save(local.files, local.metadata, this.base, message || `Save report · ${stamp}`);
       }

@@ -1,18 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ReportSync, prepareSyncSession, initialLocalFiles } from '../demo/report-sync.js';
+import { ReportSync, prepareSyncSession, initialLocalFiles, assertNotStarterOverwrite } from '../demo/report-sync.js';
+import { EditorState } from '@codemirror/state';
+import { editorStateForFile } from '../demo/editor-content.js';
 import { ConflictError, GitHubProject, configKey, projectFromSnapshot, normalizeConfig } from '../demo/github-sync.js';
 import { checkpointRecord, draftRecord } from '../demo/draft-storage.js';
 import { fixture, enc, config, rootPath } from './fake-github.mjs';
 const metadata = { main: 'main.tex', engine: 'xelatex' };
 const initial = () => new Map([['main.tex', enc('main old')], ['chapter.tex', enc('chapter old')], ['.duetex.json', enc(JSON.stringify({ version: 1, ...metadata }, null, 2) + '\n')]]);
 const text = bytes => new TextDecoder().decode(bytes);
-async function setup() {
+async function setup({ starter = null } = {}) {
   const { server, client } = await fixture(initial()); const baseline = await client.read();
   let local = { files: projectFromSnapshot(baseline).files, metadata: { ...metadata } };
   let clock = Date.parse('2026-12-04T08:00:00Z'); let checkpoint = checkpointRecord(baseline); let lock = false;
   const states = [];
-  const manager = new ReportSync({ client, getLocal: () => ({ files: new Map(local.files), metadata: { ...local.metadata } }), applySnapshot: async snapshot => { assert.equal(lock, true); const project = projectFromSnapshot(snapshot); local = { files: project.files, metadata: { main: project.main, engine: project.engine } }; }, persistCheckpoint: async value => { checkpoint = value; }, onState: state => states.push(state), onBusy: value => { lock = value; }, now: () => clock });
+  const manager = new ReportSync({ client, starter, getLocal: () => ({ files: new Map(local.files), metadata: { ...local.metadata } }), applySnapshot: async snapshot => { assert.equal(lock, true); const project = projectFromSnapshot(snapshot); local = { files: project.files, metadata: { main: project.main, engine: project.engine } }; }, persistCheckpoint: async value => { checkpoint = value; }, onState: state => states.push(state), onBusy: value => { lock = value; }, now: () => clock });
   manager.setBase(baseline);
   return { server, client, manager, baseline, states, get local() { return local; }, get checkpoint() { return checkpoint; }, get clock() { return clock; }, advance(ms) { clock += ms; } };
 }
@@ -60,6 +62,58 @@ test('first connection with different files offers a choice without writing anyt
     assert.equal(prepared.mode, 'choose'); assert.equal(prepared.base, null);
     assert.ok(prepared.changes.some(c => c.path === 'chapter.tex' && c.kind === 'delete'));
     assert.equal(t.server.calls.some(call => call.method !== 'GET'), false);
+  } finally { t.manager.stop(); t.client.close(); }
+});
+
+test('manual sync cannot overwrite an existing report with the untouched starter main', async () => {
+  const starter = { files: new Map([['main.tex', enc('untouched starter')]]), metadata };
+  const t = await setup({ starter });
+  try {
+    t.local.files.set('main.tex', starter.files.get('main.tex')); t.server.calls.length = 0;
+    const head = t.server.head;
+    await assert.rejects(t.manager.run(), /Không lưu mẫu đè/);
+    assert.equal(t.server.head, head); assert.equal(t.checkpoint.head, head);
+    assert.equal(t.server.calls.some(c => c.method !== 'GET'), false);
+    assert.equal(t.manager.running, false);
+    assert.equal(text(t.local.files.get('main.tex')), 'untouched starter');
+  } finally { t.manager.stop(); t.client.close(); }
+});
+
+test('initial save guard rejects a renamed starter over an existing report and allows a new or already-template project', async () => {
+  const t = await setup();
+  try {
+    const template = await t.client.localSnapshot(new Map([['main.tex', enc('starter')]]), metadata);
+    const hash = template.index['main.tex'];
+    assert.throws(() => assertNotStarterOverwrite({ 'main.tex': hash }, t.baseline.index, 'main.tex', hash), /tài liệu mẫu/);
+    assert.throws(() => assertNotStarterOverwrite({ 'renamed.tex': hash }, t.baseline.index, 'renamed.tex', hash), /tài liệu mẫu/);
+    assert.doesNotThrow(() => assertNotStarterOverwrite(template.index, {}, 'main.tex', hash));
+    assert.doesNotThrow(() => assertNotStarterOverwrite(template.index, template.index, 'main.tex', hash));
+    const edited = await t.client.localSnapshot(new Map([['main.tex', enc('real edited report')]]), metadata);
+    assert.doesNotThrow(() => assertNotStarterOverwrite(edited.index, t.baseline.index, 'main.tex', hash));
+  } finally { t.manager.stop(); t.client.close(); }
+});
+
+test('a browser holding a polluted sample commit opens a restored report and replaces the cached main.tex', async () => {
+  const t = await setup();
+  try {
+    const original = t.baseline;
+    const polluted = new Map(t.server.commits.get(t.server.head).files); polluted.set(rootPath('main.tex'), enc('starter wrongly saved earlier')); await t.server.advance(polluted);
+    const bad = await t.client.read();
+    const oldBrowser = { files: projectFromSnapshot(bad).files, metadata };
+    const cached = EditorState.create({ doc: text(oldBrowser.files.get('main.tex')) });
+    const restored = await t.client.save(projectFromSnapshot(original).files, metadata, bad, 'Restore report');
+    const beforeReconnect = t.server.head; t.server.calls.length = 0;
+    const prepared = await prepareSyncSession(t.client, oldBrowser, checkpointRecord(bad));
+    assert.equal(prepared.mode, 'resumed'); assert.equal(prepared.canOpenLatest, true);
+    assert.equal(prepared.remote.head, restored.head);
+    const project = projectFromSnapshot(prepared.remote);
+    const cache = new Map([['main.tex', cached]]);
+    const visible = editorStateForFile(project.main, project.files, cache, p => EditorState.create({ doc: text(project.files.get(p)) }));
+    assert.equal(visible.doc.toString(), 'main old');
+    assert.notEqual(visible, cached);
+    assert.equal(t.server.head, beforeReconnect); assert.equal(t.server.calls.some(c => c.method !== 'GET'), false);
+    const record = draftRecord({ files: project.files, ...metadata, active: project.main, syncCheckpoint: prepared.remote });
+    assert.equal(record.syncCheckpoint.head, restored.head); assert.equal(text(new Map(record.files).get('main.tex')), 'main old');
   } finally { t.manager.stop(); t.client.close(); }
 });
 

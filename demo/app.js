@@ -10,7 +10,8 @@ import * as pdfjs from 'pdfjs-dist';
 import { GitHubProject, configKey, normalizeConfig, parseRepoUrl, projectFromSnapshot } from './github-sync.js';
 import { GitHubConnection, bindReportPicker } from './github-connection.js';
 import { draftRecord, checkpointRecord } from './draft-storage.js';
-import { ReportSync, prepareSyncSession, describeChanges, initialLocalFiles } from './report-sync.js';
+import { ReportSync, prepareSyncSession, describeChanges, initialLocalFiles, assertNotStarterOverwrite } from './report-sync.js';
+import { editorStateForFile, editorContentMatches } from './editor-content.js';
 import { replacePdfDocument } from './pdf-preview.js';
 import { ContinuousPdfPreview } from './pdf-scroll.js';
 import { parseSyncTex, resolveSourceLink } from './synctex.js';
@@ -191,7 +192,7 @@ async function openFile(path) {
   $('binary-preview').replaceChildren();
   if (textExtensions.test(path)) {
     editorPath = path;
-    const state = editorStates.get(path) || stateFor(path);
+    const state = editorStateForFile(path, files, editorStates, stateFor);
     if (!editor) editor = new EditorView({ state, parent: $('editor') }); else editor.setState(state);
     cursorPosition({ state });
   } else {
@@ -522,21 +523,22 @@ function timeLabel(value) {
   const date = new Date(value);
   return value && Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date) : '—';
 }
-async function acceptGitSnapshot(snapshot) {
+async function acceptGitSnapshot(snapshot, { openMain = false } = {}) {
   flushEditor();
   const project = projectFromSnapshot(snapshot, { main });
   if (!gitConfig.includeFonts) for (const [path, bytes] of files) if (/\.(ttf|otf|ttc)$/i.test(path)) project.files.set(path, bytes);
   const changedPaths = [...new Set([...files.keys(), ...project.files.keys()])].filter(path => !sameBytes(files.get(path), project.files.get(path)));
   const changed = changedPaths.length || main !== project.main || engine !== project.engine;
-  if (changed) {
-    const keepActive = project.files.has(active) && sameBytes(files.get(active), project.files.get(active));
-    for (const path of changedPaths) editorStates.delete(path);
+  if (changed || openMain) {
+    const keepActive = !openMain && project.files.has(active) && sameBytes(files.get(active), project.files.get(active));
+    if (openMain) editorStates.clear(); else for (const path of changedPaths) editorStates.delete(path);
     if (!keepActive) editorPath = null;
     files = project.files; main = project.main; engine = project.engine; $('engine').value = engine;
     applyingSync = true;
-    try { stale(); if (keepActive) renderTree(); else { active = files.has(active) ? active : main; await openFile(active); } }
+    try { if (changed) stale(); if (keepActive) renderTree(); else { active = openMain ? main : files.has(active) ? active : main; await openFile(active); } }
     finally { applyingSync = false; }
   }
+  if (openMain && (!editor || editorPath !== main || !editorContentMatches(editor.state.doc, project.files.get(main)))) throw Error('Nội dung editor chưa khớp bản GitHub. Chưa xác nhận mở commit; hãy thử mở lại.');
   $('project-title').textContent = gitConfig.folder ? `${gitConfig.repo} / ${gitConfig.folder}` : gitConfig.repo;
   if (changed && !files.has('fonts/times.ttf') && new TextDecoder().decode(files.get(main)).includes('Path=fonts/')) showToast('Báo cáo dùng font riêng. Nhập các tệp font trên máy này trước khi biên dịch.');
 }
@@ -560,7 +562,7 @@ function renderSyncState(state) {
   if (state.head && ['saved', 'updated', 'current'].includes(state.phase) && state.head !== historyHead) refreshHistory().catch(() => {});
 }
 function createReportSync(client) {
-  const manager = new ReportSync({ client, getLocal: readLocalProject, applySnapshot: acceptGitSnapshot, persistCheckpoint: storeCheckpoint, onState: renderSyncState, onBusy: setGitBusy, isBusy: () => busy || gitBusy });
+  const manager = new ReportSync({ client, getLocal: readLocalProject, applySnapshot: acceptGitSnapshot, persistCheckpoint: storeCheckpoint, starter: sessionOptions().starter, onState: renderSyncState, onBusy: setGitBusy, isBusy: () => busy || gitBusy });
   return manager;
 }
 function showInitialChoice(prepared) {
@@ -582,7 +584,7 @@ function sessionOptions() { return { starter: { files: newProject(), metadata: {
 async function openGitSnapshot(snapshot) {
   projectFromSnapshot(snapshot); // Validate before backing up or replacing local data.
   await backupLocalDraft();
-  await acceptGitSnapshot(snapshot); reportSync.setBase(snapshot, { opened: true }); await storeCheckpoint(snapshot);
+  await acceptGitSnapshot(snapshot, { openMain: true }); reportSync.setBase(snapshot, { opened: true }); await storeCheckpoint(snapshot);
   pendingRemote = null; $('sync-initial-choice').hidden = true;
   gitNotice(`Đã mở bản GitHub mới nhất · ${snapshot.head.slice(0, 7)}. Bấm Đồng bộ ngay để lưu các sửa đổi tiếp theo.`);
   await refreshHistory().catch(error => { $('git-history').textContent = error.message; });
@@ -665,7 +667,11 @@ $('git-sync-now').onclick = $('git-save').onclick;
 $('git-initialize').onclick = async () => {
   if (gitBusy || busy || !gitClient || !pendingRemote) return;
   try {
-    setGitBusy(true); await backupLocalDraft();
+    setGitBusy(true);
+    const local = readLocalProject(), starter = sessionOptions().starter;
+    const candidate = await gitClient.localSnapshot(local.files, local.metadata), template = await gitClient.localSnapshot(starter.files, starter.metadata);
+    assertNotStarterOverwrite(candidate.index, pendingRemote.index, local.metadata.main, template.index[starter.metadata.main]);
+    await backupLocalDraft();
     if (pendingKeepRemoteOnly) { files = initialLocalFiles(files, pendingRemote); renderTree(); }
     reportSync.setBase(pendingRemote); await storeCheckpoint(pendingRemote);
     pendingRemote = null; $('sync-initial-choice').hidden = true;
