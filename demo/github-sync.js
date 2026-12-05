@@ -29,7 +29,7 @@ export function normalizeConfig(config) {
   safeRepoPath(branch);
   if (branch.includes('..') || branch.includes('@{') || /[ ~^?*\[\]]/.test(branch) || branch.endsWith('.lock')) throw Error('Tên nhánh không hợp lệ.');
   const folder = safeRepoPath(config.folder?.trim().replace(/\/$/, '') ?? '', true);
-  return { owner, repo, branch, folder, includeFonts: !!config.includeFonts };
+  return { owner, repo, branch, folder, includeFonts: config.includeFonts !== false };
 }
 export function configKey(config) { const c = normalizeConfig(config); return JSON.stringify([c.owner.toLowerCase(), c.repo.toLowerCase(), c.branch, c.folder, c.includeFonts]); }
 export function isTracked(path, config) { return !/(^|\/)\.git(?:hub)?($|\/)/i.test(path) && (path === META || EXTENSIONS.test(path)) && (config.includeFonts || !FONT.test(path)); }
@@ -195,7 +195,15 @@ export class GitHubProject {
     let snapshot;
     try { snapshot = latest?.head === checkpoint.head ? latest : await this.readAt(checkpoint.head, { loadFiles: false }); }
     catch (error) { if (error.status === 404 || error.status === 422) return null; throw error; }
-    return equalIndices(snapshot.index, checkpoint.index) ? { head: snapshot.head, index: snapshot.index, configKey: configKey(this.config) } : null;
+    if (equalIndices(snapshot.index, checkpoint.index)) return { head: snapshot.head, index: snapshot.index, configKey: configKey(this.config) };
+    // Old browsers did not track fonts. Validate their complete original index
+    // while treating newly included fonts as remote additions, never deletions.
+    if (this.config.includeFonts) {
+      const extras = Object.keys(snapshot.index).filter(path => !Object.hasOwn(checkpoint.index, path));
+      const trackedBefore = Object.fromEntries(Object.entries(snapshot.index).filter(([path]) => Object.hasOwn(checkpoint.index, path)));
+      if (extras.length && extras.every(path => FONT.test(path)) && equalIndices(trackedBefore, checkpoint.index)) return { head: snapshot.head, index: { ...checkpoint.index }, configKey: configKey(this.config) };
+    }
+    return null;
   }
   async history() {
     await this.assertPrivate();

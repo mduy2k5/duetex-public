@@ -33,7 +33,7 @@ Các gói/font TeX chưa có trong basic được lấy từ https://texlive2026
 
 ## Font Windows
 
-Trình duyệt không tự đọc font hệ thống. Chọn các tệp font của bạn bằng “Nhập font riêng”, sau đó dùng `Path=fonts/` trong fontspec. Với `cambria.ttc`, phải chọn đúng font face trong collection. Cần font hợp lệ trên mỗi máy; demo không phát hành Times New Roman hoặc Cambria lên hosting.
+Trình duyệt không tự đọc font hệ thống. Chọn các tệp font của bạn bằng “Nhập font riêng”, sau đó dùng `Path=fonts/` trong fontspec và bấm Đồng bộ ngay để gửi kèm font vào repo private. Máy khác mở báo cáo sẽ tải font cùng tài liệu. Với `cambria.ttc`, phải chọn đúng font face trong collection. Font Times New Roman/Cambria của báo cáo không được đóng gói trong repo mã web public hoặc hosting Pages.
 
 Mẫu đã kiểm chứng với các tệp trên máy thử:
 

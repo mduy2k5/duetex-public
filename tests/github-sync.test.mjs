@@ -107,7 +107,7 @@ test('file-level merge keeps independent changes and detects edit/delete conflic
   assert.throws(() => mergeIndices({ a: '0' }, {}, { a: '2' }), ConflictError);
   assert.deepEqual(mergeIndices({ a: '0' }, {}, { a: '0' }), {});
 });
-test('initial save is one commit, preserves files outside project, excludes fonts by default', async () => {
+test('initial save preserves outside files and honors an explicit legacy font opt-out', async () => {
   const { client, server } = await fixture();
   const result = await client.save(new Map([['main.tex', enc('LaTeX')], ['fonts/a.ttf', enc('private font')]]), { main: 'main.tex', engine: 'xelatex' }, null);
   assert.equal(result.changed, true); assert.equal(result.configKey, configKey(config));

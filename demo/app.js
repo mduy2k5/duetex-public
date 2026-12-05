@@ -12,6 +12,7 @@ import { GitHubConnection, bindReportPicker } from './github-connection.js';
 import { draftRecord, checkpointRecord } from './draft-storage.js';
 import { ReportSync, prepareSyncSession, describeChanges, initialLocalFiles, assertNotStarterOverwrite } from './report-sync.js';
 import { editorStateForFile, editorContentMatches } from './editor-content.js';
+import { retainUnsyncedFonts } from './font-files.js';
 import { replacePdfDocument } from './pdf-preview.js';
 import { ContinuousPdfPreview } from './pdf-scroll.js';
 import { parseSyncTex, resolveSourceLink } from './synctex.js';
@@ -125,7 +126,7 @@ let pendingKeepRemoteOnly = true;
 let applyingSync = false;
 let historyHead = null;
 let gitBusy = false;
-const emptyGitConfig = () => ({ owner: '', repo: '', branch: 'main', folder: '', includeFonts: false });
+const emptyGitConfig = () => ({ owner: '', repo: '', branch: 'main', folder: '', includeFonts: true });
 let gitConfig = emptyGitConfig();
 
 function showToast(message) { clearTimeout(toastTimer); $('toast').textContent = message; $('toast').hidden = false; toastTimer = setTimeout(() => $('toast').hidden = true, 6000); }
@@ -484,7 +485,6 @@ function fillGitForm() {
   // Keep an automatic discovery out of the optional user override. Otherwise
   // reconnecting to a different URL could silently reuse the old folder.
   if (!gitConfig.owner) $('git-folder').value = '';
-  $('git-fonts').checked = gitConfig.includeFonts;
 }
 function readLocalProject() { flushEditor(); return { files: new Map([...files].map(([p,b]) => [p,b.slice()])), metadata: { main, engine } }; }
 const connectionFlow = new GitHubConnection({
@@ -523,10 +523,10 @@ function timeLabel(value) {
   const date = new Date(value);
   return value && Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date) : '—';
 }
-async function acceptGitSnapshot(snapshot, { openMain = false } = {}) {
+async function acceptGitSnapshot(snapshot, { openMain = false, fontBase = reportSync?.base?.index } = {}) {
   flushEditor();
   const project = projectFromSnapshot(snapshot, { main });
-  if (!gitConfig.includeFonts) for (const [path, bytes] of files) if (/\.(ttf|otf|ttc)$/i.test(path)) project.files.set(path, bytes);
+  const retainedFonts = retainUnsyncedFonts(project.files, files, fontBase);
   const changedPaths = [...new Set([...files.keys(), ...project.files.keys()])].filter(path => !sameBytes(files.get(path), project.files.get(path)));
   const changed = changedPaths.length || main !== project.main || engine !== project.engine;
   if (changed || openMain) {
@@ -540,7 +540,8 @@ async function acceptGitSnapshot(snapshot, { openMain = false } = {}) {
   }
   if (openMain && (!editor || editorPath !== main || !editorContentMatches(editor.state.doc, project.files.get(main)))) throw Error('Nội dung editor chưa khớp bản GitHub. Chưa xác nhận mở commit; hãy thử mở lại.');
   $('project-title').textContent = gitConfig.folder ? `${gitConfig.repo} / ${gitConfig.folder}` : gitConfig.repo;
-  if (changed && !files.has('fonts/times.ttf') && new TextDecoder().decode(files.get(main)).includes('Path=fonts/')) showToast('Báo cáo dùng font riêng. Nhập các tệp font trên máy này trước khi biên dịch.');
+  if (changed && !files.has('fonts/times.ttf') && new TextDecoder().decode(files.get(main)).includes('Path=fonts/')) showToast('Báo cáo thiếu font. Nhập font một lần rồi bấm Đồng bộ ngay để các máy khác cũng có font.');
+  return { retainedFonts };
 }
 async function storeCheckpoint(value) {
   syncCheckpoint = checkpointRecord(value);
@@ -581,19 +582,21 @@ function showInitialChoice(prepared) {
   gitNotice('Chọn bản để bắt đầu đồng bộ. Các lần sau sẽ tiếp tục từ mốc đã xác minh.');
 }
 function sessionOptions() { return { starter: { files: newProject(), metadata: { main: 'main.tex', engine: 'xelatex' } } }; }
-async function openGitSnapshot(snapshot) {
+async function openGitSnapshot(snapshot, { baseIndex } = {}) {
   projectFromSnapshot(snapshot); // Validate before backing up or replacing local data.
   await backupLocalDraft();
-  await acceptGitSnapshot(snapshot, { openMain: true }); reportSync.setBase(snapshot, { opened: true }); await storeCheckpoint(snapshot);
+  const applied = await acceptGitSnapshot(snapshot, { openMain: true, fontBase: baseIndex });
+  reportSync.setBase(snapshot, { opened: true }); await storeCheckpoint(snapshot);
   pendingRemote = null; $('sync-initial-choice').hidden = true;
-  gitNotice(`Đã mở bản GitHub mới nhất · ${snapshot.head.slice(0, 7)}. Bấm Đồng bộ ngay để lưu các sửa đổi tiếp theo.`);
+  if (applied.retainedFonts.length) reportSync.markEdited();
+  gitNotice(`Đã mở bản GitHub mới nhất · ${snapshot.head.slice(0, 7)}. ${applied.retainedFonts.length ? 'Font mới trên máy được giữ lại; bấm Đồng bộ ngay để gửi kèm font lên GitHub.' : 'Bấm Đồng bộ ngay để lưu các sửa đổi và font tiếp theo.'}`);
   await refreshHistory().catch(error => { $('git-history').textContent = error.message; });
   $('git-dialog').close(); showToast(`Đã mở bản mới nhất từ GitHub · ${snapshot.head.slice(0, 7)}.`);
 }
 async function prepareLinkedDraft({ openLatest = false } = {}) {
   const prepared = await prepareSyncSession(gitClient, readLocalProject(), syncCheckpoint, sessionOptions());
   $('sync-destination').textContent = `${gitConfig.owner}/${gitConfig.repo} · ${gitConfig.branch} · ${gitConfig.folder || 'Thư mục gốc'}`;
-  if (openLatest && prepared.canOpenLatest) { await openGitSnapshot(prepared.remote); return prepared; }
+  if (openLatest && prepared.canOpenLatest) { await openGitSnapshot(prepared.remote, { baseIndex: prepared.base?.index }); return prepared; }
   if (prepared.base) {
     pendingRemote = null; $('sync-initial-choice').hidden = true;
     reportSync.setBase(prepared.base); await storeCheckpoint(prepared.base);
@@ -627,13 +630,13 @@ $('show-github').onclick = () => { fillGitForm(); $('git-dialog').showModal(); }
 $('close-git').onclick = () => $('git-dialog').close();
 $('git-dialog').addEventListener('close', () => { if (connectionFlow.pending) connectionFlow.cancelChoice(); });
 bindReportPicker({ useButton: $('git-project-use'), cancelButton: $('git-project-cancel'), select: $('git-project-select'), flow: connectionFlow, isBusy: () => busy || gitBusy, onCancel: () => gitNotice('Đã hủy chọn báo cáo. Bản đang soạn được giữ nguyên.') });
-for (const id of ['git-url', 'git-branch', 'git-folder', 'git-fonts', 'git-token']) $(id).addEventListener('input', () => {
+for (const id of ['git-url', 'git-branch', 'git-folder', 'git-token']) $(id).addEventListener('input', () => {
   if (connectionFlow.pending) { connectionFlow.cancelChoice(); gitNotice('Cấu hình đã đổi. Nhập token và bấm kết nối lại.'); }
 });
 $('git-form').onsubmit = async event => {
   event.preventDefault(); if (gitBusy || busy) return;
   try {
-    const config = normalizeConfig({ ...parseRepoUrl($('git-url').value), branch: $('git-branch').value, folder: $('git-folder').value, includeFonts: $('git-fonts').checked });
+    const config = normalizeConfig({ ...parseRepoUrl($('git-url').value), branch: $('git-branch').value, folder: $('git-folder').value, includeFonts: true });
     const token = $('git-token').value; $('git-token').value = '';
     gitNotice('Đang kết nối và kiểm tra bản mới nhất…');
     await connectionFlow.connect(config, token);
@@ -647,7 +650,7 @@ $('git-pull').onclick = async () => {
     setGitBusy(true); gitNotice('Đang tải bản mới nhất…');
     const prepared = await prepareSyncSession(gitClient, readLocalProject(), syncCheckpoint, sessionOptions());
     if (prepared.localChanged && !confirm('Trình duyệt này có nội dung chưa lưu lên GitHub. Mở bản mới nhất sẽ thay bản đang soạn; một bản dự phòng được giữ trên máy. Tiếp tục?')) { gitNotice('Đã giữ nguyên bản đang soạn.'); return; }
-    await openGitSnapshot(prepared.remote);
+    await openGitSnapshot(prepared.remote, { baseIndex: prepared.base?.index });
   } catch (error) { showGitError(error.message); }
   finally { setGitBusy(false); }
 };

@@ -57,7 +57,7 @@
       <label>URL repo private<input id="git-url" type="url" required autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" /></label>
       <details><summary>Tùy chọn nâng cao</summary><div class="git-fields"><label>Nhánh<input id="git-branch" spellcheck="false" placeholder="main" /></label><label>Thư mục (không bắt buộc)<input id="git-folder" spellcheck="false" placeholder="Để trống để tự tìm báo cáo" /></label></div><p class="muted">Tự tìm báo cáo trong repo; nếu chưa có, dùng thư mục gốc. Nếu có nhiều báo cáo, bạn sẽ chọn từ danh sách.</p></details>
       <label>GitHub token<input id="git-token" type="password" autocomplete="off" spellcheck="false" placeholder="Nhập token cho phiên làm việc" required /></label>
-      <label class="checkbox-label"><input type="checkbox" id="git-fonts" /> Đồng bộ font vào repo private (mặc định giữ font trên máy)</label>
+      <p class="muted">Font của dự án được đồng bộ cùng báo cáo vào repo private. Trình duyệt khác tải font khi mở báo cáo; chỉ cần nhập font mới một lần rồi bấm Đồng bộ ngay.</p>
       <div class="dialog-actions"><button class="button quiet" id="git-disconnect" type="button" disabled>Ngắt kết nối</button><button class="button primary" id="git-connect" type="submit">Kết nối và mở bản mới nhất</button></div>
     </form>
     <section id="git-project-choice" class="sync-choice" hidden><strong>Repo có nhiều báo cáo</strong><label>Chọn báo cáo<select id="git-project-select"></select></label><div class="dialog-actions"><button id="git-project-cancel" type="button" class="button quiet">Hủy</button><button id="git-project-use" type="button" class="button primary">Dùng báo cáo này</button></div></section>
