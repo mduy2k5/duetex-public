@@ -24,6 +24,14 @@ const versionedAsset = name => asset(versionedAssetName(name, APP_VERSION));
 pdfjs.GlobalWorkerOptions.workerSrc = versionedAsset('pdf.worker.mjs');
 
 const $ = id => document.getElementById(id);
+$('toggle-sidebar').onclick = () => {
+  const collapsed = document.querySelector('.workspace').classList.toggle('sidebar-collapsed');
+  $('file-sidebar').hidden = collapsed;
+  const label = collapsed ? 'Mở thanh tệp' : 'Thu gọn thanh tệp';
+  $('toggle-sidebar').setAttribute('aria-expanded', String(!collapsed));
+  $('toggle-sidebar').setAttribute('aria-label', label);
+  $('toggle-sidebar').title = label;
+};
 const MAX_TOTAL = 150 * 1024 * 1024;
 const textExtensions = /\.(tex|bib|bbl|bst|sty|cls|def|ltx|txt|md|csv|ris|svg)$/i;
 const supported = /\.(tex|bib|bbl|bst|sty|cls|def|ltx|txt|md|csv|ris|svg|png|jpg|jpeg|pdf|ttf|otf|ttc)$/i;
